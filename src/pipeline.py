@@ -1,0 +1,16 @@
+"""Encadeia as etapas implementadas ate aqui (1 a 4)."""
+
+from . import binarizacao, folha, preprocessamento
+
+
+def processar(img_bgr, metodo_bin='gauss'):
+    """Devolve um dicionario com o resultado de cada etapa."""
+    prep = preprocessamento.preparar(img_bgr)
+    vertices = folha.detectar_folha(prep)
+    if vertices is None:
+        return {'prep': prep, 'vertices': None}
+
+    reta, H = folha.retificar(img_bgr, vertices)
+    binaria = binarizacao.METODOS[metodo_bin](preprocessamento.cinza(reta))
+    return {'prep': prep, 'vertices': vertices, 'H': H,
+            'retificada': reta, 'binaria': binaria}
