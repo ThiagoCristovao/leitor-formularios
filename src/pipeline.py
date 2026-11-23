@@ -1,6 +1,6 @@
-"""Encadeia as etapas implementadas ate aqui (1 a 4)."""
+"""Encadeia as etapas implementadas ate aqui (1 a 5)."""
 
-from . import binarizacao, folha, preprocessamento
+from . import binarizacao, folha, grade, preprocessamento
 
 
 def processar(img_bgr, metodo_bin='gauss'):
@@ -12,5 +12,7 @@ def processar(img_bgr, metodo_bin='gauss'):
 
     reta, H = folha.retificar(img_bgr, vertices)
     binaria = binarizacao.METODOS[metodo_bin](preprocessamento.cinza(reta))
+    g = grade.localizar(binaria)
     return {'prep': prep, 'vertices': vertices, 'H': H,
-            'retificada': reta, 'binaria': binaria}
+            'retificada': reta, 'binaria': binaria,
+            'grade': g, 'celulas': g['celulas']}
