@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+saidas/
+data/brutas/*
+!data/brutas/.gitkeep
+*.pth
+*.h5
+.DS_Store
