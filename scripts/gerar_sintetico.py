@@ -1,7 +1,13 @@
 """Gera um formulario sintetico 'fotografado' em perspectiva.
 
-Serve para validar as etapas 1 a 4 antes de a base real estar pronta:
-conhecemos os vertices verdadeiros, entao da para medir o erro da deteccao.
+Serve para validar o pipeline antes de a base real estar pronta: conhecemos
+os vertices da folha, as celulas e a caixa de cada digito, entao da para medir
+o erro de cada etapa.
+
+Por padrao os digitos sao impressos com uma fonte fixa. Com `manuscrito=True`
+cada digito e desenhado com variacoes que imitam escrita a mao (fonte,
+tamanho, espessura, inclinacao, posicao livre na caixa, tracos partidos) e
+algumas caixas ficam em branco.
 """
 
 import cv2
@@ -10,27 +16,106 @@ import numpy as np
 LARG, ALT = 760, 1000          # folha em vista frontal
 CAMPOS = ['MATRICULA', 'IDADE', 'TURMA', 'NOTA']
 VALORES = ['2368072', '23', '7', '95']
+CEL_W, CEL_H, PASSO = 55, 60, 60   # caixa de cada digito (linha de 2 px)
+
+FONTES_MAO = [cv2.FONT_HERSHEY_SIMPLEX, cv2.FONT_HERSHEY_DUPLEX,
+              cv2.FONT_HERSHEY_SCRIPT_SIMPLEX, cv2.FONT_HERSHEY_SCRIPT_COMPLEX,
+              cv2.FONT_HERSHEY_PLAIN, cv2.FONT_HERSHEY_COMPLEX]
 
 
-def folha_frontal():
-    """Desenha o formulario em vista frontal e devolve a imagem e as celulas."""
+def digito_manuscrito(d, larg, alt, rng):
+    """Mascara larg x alt com o digito `d` desenhado 'a mao'."""
+    fonte = int(rng.choice(FONTES_MAO))
+    if rng.random() < 0.3:
+        fonte |= cv2.FONT_ITALIC
+    esp = int(rng.integers(2, 5))
+    (tw, th), _ = cv2.getTextSize(d, fonte, 1.0, esp)
+    escala = rng.uniform(0.45, 0.85) * alt / th
+
+    tela = np.zeros((3 * alt, 3 * larg), np.uint8)
+    (tw, th), _ = cv2.getTextSize(d, fonte, escala, esp)
+    cv2.putText(tela, d, ((3 * larg - tw) // 2, (3 * alt + th) // 2), fonte,
+                escala, 255, esp)
+
+    # rotacao e cisalhamento em torno do centro
+    c = np.array([1.5 * larg, 1.5 * alt])
+    A = cv2.getRotationMatrix2D(tuple(c), rng.uniform(-12, 12), 1.0)[:, :2]
+    A = A @ np.array([[1, rng.uniform(-0.3, 0.3)], [0, 1]])
+    M = np.hstack([A, (c - A @ c)[:, None]])
+    tela = cv2.warpAffine(tela, M, tela.shape[::-1], flags=cv2.INTER_NEAREST)
+
+    # tracos partidos: faixas finas apagadas atravessando o digito
+    ys, xs = np.nonzero(tela)
+    for _ in range(int(rng.integers(0, 3))):
+        i = rng.integers(len(ys))
+        ang = rng.uniform(0, np.pi)
+        v = 40 * np.array([np.cos(ang), np.sin(ang)])
+        p = np.array([xs[i], ys[i]])
+        cv2.line(tela, tuple((p - v).astype(int)), tuple((p + v).astype(int)),
+                 0, int(rng.integers(1, 3)))
+
+    x, y, w, h = cv2.boundingRect(tela)
+    glifo = tela[y:y + h, x:x + w]
+    if w > larg or h > alt:                         # nao cabe: reduz
+        f = min(larg / w, alt / h)
+        glifo = cv2.resize(glifo, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
+        glifo = np.where(glifo > 127, 255, 0).astype(np.uint8)
+        h, w = glifo.shape
+
+    # posicao livre; as vezes encostado numa borda da caixa
+    if rng.random() < 0.2:
+        ox = int(rng.choice([0, larg - w]))
+        oy = int(rng.integers(0, alt - h + 1))
+    else:
+        ox = int(rng.integers(0, larg - w + 1))
+        oy = int(rng.integers(0, alt - h + 1))
+    mascara = np.zeros((alt, larg), np.uint8)
+    mascara[oy:oy + h, ox:ox + w] = glifo
+    return mascara
+
+
+def folha_frontal(manuscrito=False, semente=0, p_vazia=0.15):
+    """Desenha o formulario em vista frontal.
+
+    Devolve (imagem, celulas, digitos). `celulas` sao as caixas (x, y, w, h)
+    em ordem de leitura; `digitos` e alinhada a elas, com (caractere, caixa
+    do digito) ou (None, None) para uma caixa em branco.
+    """
+    rng = np.random.default_rng(semente)
     img = np.full((ALT, LARG, 3), 252, np.uint8)
     cv2.putText(img, 'FORMULARIO DE CADASTRO', (90, 90),
                 cv2.FONT_HERSHEY_SIMPLEX, 1.0, (20, 20, 20), 2)
 
-    celulas, y = [], 170
+    celulas, digitos, y = [], [], 170
     for campo, valor in zip(CAMPOS, VALORES):
         cv2.putText(img, campo, (70, y + 42), cv2.FONT_HERSHEY_SIMPLEX,
                     0.7, (20, 20, 20), 2)
         x = 330
         for d in valor:                       # uma caixa por digito
-            cv2.rectangle(img, (x, y), (x + 55, y + 60), (20, 20, 20), 2)
-            cv2.putText(img, d, (x + 16, y + 46), cv2.FONT_HERSHEY_SIMPLEX,
-                        1.1, (30, 30, 90), 2)
-            celulas.append((x, y, 55, 60))
-            x += 60
+            cv2.rectangle(img, (x, y), (x + CEL_W, y + CEL_H), (20, 20, 20), 2)
+            celulas.append((x, y, CEL_W, CEL_H))
+
+            mascara = np.zeros((ALT, LARG), np.uint8)
+            if not manuscrito:
+                cv2.putText(mascara, d, (x + 16, y + 46),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.1, 255, 2)
+                tinta = (30, 30, 90)
+            elif rng.random() < p_vazia:
+                d = None
+            else:
+                # interior da caixa, sem a linha de 2 px
+                mascara[y + 2:y + CEL_H - 1, x + 2:x + CEL_W - 1] = \
+                    digito_manuscrito(d, CEL_W - 3, CEL_H - 3, rng)
+                tinta = (130, 50, 20) if rng.random() < 0.5 else (30, 30, 30)
+
+            if d is None:
+                digitos.append((None, None))
+            else:
+                img[mascara > 0] = tinta
+                digitos.append((d, cv2.boundingRect(mascara)))
+            x += PASSO
         y += 110
-    return img, celulas
+    return img, celulas, digitos
 
 
 def fotografar(frontal, semente=0):
@@ -57,8 +142,10 @@ def fotografar(frontal, semente=0):
 
 
 if __name__ == '__main__':
-    frontal, _ = folha_frontal()
+    frontal, _, _ = folha_frontal()
     foto, cantos = fotografar(frontal)
+    mao, _, _ = folha_frontal(manuscrito=True)
+    cv2.imwrite('saidas/sintetico_manuscrito.png', mao)
     cv2.imwrite('saidas/sintetico_frontal.png', frontal)
     cv2.imwrite('saidas/sintetico_foto.png', foto)
     print('cantos verdadeiros:\n', cantos.round(1))

@@ -6,14 +6,21 @@ devolvida pela etapa 4.
 1. Realce das linhas: abertura morfologica com um elemento estruturante
    retangular horizontal (1 x Lh) e outro vertical (Lv x 1). So sobrevivem
    tracos mais compridos que o kernel, ou seja, as linhas da tabela; texto
-   impresso, algarismos e ruido sao removidos. Um fechamento curto na mesma
-   direcao, antes da abertura, emenda pequenas falhas no traco.
-2. Grade: HoughLinesP sobre a mascara realcada. Os segmentos quase horizontais
-   ou quase verticais sao redesenhados numa imagem limpa, o que fecha pequenas
-   falhas nas linhas e nos cantos. A grade final e a uniao desse desenho com a
-   mascara realcada.
-3. Celulas: findContours com RETR_TREE sobre a grade redesenhada. As celulas
-   sao os "buracos" (contornos com pai na hierarquia) com area, proporcao e
+   impresso, digitos manuscritos e ruido sao removidos. Lh e Lv ficam perto
+   de 70% do lado de uma celula: o maior que ainda preserva as linhas.
+2. Grade: a abertura longa perde as linhas interrompidas (cada pedaco e
+   menor que o kernel). Por isso o HoughLinesP roda sobre uma abertura
+   curta (1/3 do kernel), que preserva os fragmentos, e exige o comprimento
+   minimo Lh / Lv com lacuna de ate 16 px: fragmentos colineares viram uma
+   linha so, enquanto tracos de digito, curtos, sao rejeitados. Os segmentos
+   quase horizontais ou quase verticais, com ao menos uma ponta encostada
+   numa linha perpendicular (linhas da tabela terminam em cantos), sao
+   redesenhados numa imagem limpa.
+   A grade final e a uniao desse desenho com a mascara realcada, seguida de
+   um fechamento 5x5 que sela frestas nos cantos. O fechamento e seguro aqui
+   porque a grade ja nao contem digitos.
+3. Celulas: findContours com RETR_TREE sobre a grade. As celulas sao os
+   "buracos" (contornos com pai na hierarquia) com area, proporcao e
    retangularidade compativeis com uma caixa de preenchimento.
 """
 
@@ -32,38 +39,33 @@ def limpar_margem(binaria, frac=0.01):
     return b
 
 
-def comprimentos_kernel(shape, div_h=25, div_v=30):
+def comprimentos_kernel(shape, div_h=20, div_v=24):
     """Comprimento dos kernels proporcional ao tamanho da folha retificada.
 
-    Deve ficar entre o maior traco de texto (que se quer apagar) e o menor
-    lado de celula (que se quer manter).
+    Deve ficar entre o maior traco de texto ou digito (que se quer apagar) e
+    o menor lado de celula (que se quer manter).
     """
     alt, larg = shape[:2]
     return max(10, larg // div_h), max(10, alt // div_v)
 
 
-def _abrir_direcional(binaria, comp, horizontal):
-    """Fechamento curto seguido de abertura longa, na mesma direcao.
+def _abrir(binaria, comp, horizontal):
+    k = cv2.getStructuringElement(cv2.MORPH_RECT,
+                                  (comp, 1) if horizontal else (1, comp))
+    return cv2.morphologyEx(binaria, cv2.MORPH_OPEN, k)
 
-    O fechamento (comp / 4) emenda falhas pequenas no traco - caneta ou
-    impressora falhando. Sem ele, a abertura apagaria os pedacos menores que
-    o kernel e uma falha de poucos pixels viraria um buraco grande na linha.
+
+def realcar_linhas(binaria, div_h=20, div_v=24, frac=1.0):
+    """Abertura com kernels retangulares: devolve (horizontais, verticais).
+
+    `frac` < 1 encurta os kernels (usado para obter fragmentos de linha).
     """
-    def ret(n):
-        return cv2.getStructuringElement(cv2.MORPH_RECT,
-                                         (n, 1) if horizontal else (1, n))
-    fechada = cv2.morphologyEx(binaria, cv2.MORPH_CLOSE, ret(max(3, comp // 4)))
-    return cv2.morphologyEx(fechada, cv2.MORPH_OPEN, ret(comp))
-
-
-def realcar_linhas(binaria, div_h=25, div_v=30):
-    """Realce por morfologia com kernels retangulares: (horizontais, verticais)."""
     lh, lv = comprimentos_kernel(binaria.shape, div_h, div_v)
-    return (_abrir_direcional(binaria, lh, True),
-            _abrir_direcional(binaria, lv, False))
+    return (_abrir(binaria, max(3, int(lh * frac)), True),
+            _abrir(binaria, max(3, int(lv * frac)), False))
 
 
-def detectar_segmentos(mascara, comp_min, limiar=30, lacuna=6, tol_graus=10):
+def detectar_segmentos(mascara, comp_min, limiar=30, lacuna=16, tol_graus=10):
     """HoughLinesP + filtro de orientacao. Devolve (horizontais, verticais).
 
     Como a folha ja foi retificada, as linhas da tabela devem estar alinhadas
@@ -81,7 +83,26 @@ def detectar_segmentos(mascara, comp_min, limiar=30, lacuna=6, tol_graus=10):
     return seg[ang <= tol_graus], seg[ang >= 90 - tol_graus]
 
 
-def desenhar_grade(shape, horiz, vert, espessura=3, extensao=3):
+def ancorados(segs, perpendiculares, tol=8):
+    """Mantem os segmentos com ao menos uma ponta encostada numa perpendicular.
+
+    Uma linha da tabela termina num canto. Dois digitos encostados na mesma
+    linha vertical, um de cada lado, podem formar uma corrida horizontal
+    longa o bastante para o Hough; esse segmento falso tem as duas pontas
+    soltas no interior das celulas. Basta uma ponta ancorada para nao perder
+    os pedacos legitimos de uma linha partida (canto de um lado, falha do
+    outro).
+    """
+    alt, larg = perpendiculares.shape
+    def toca(x, y):
+        janela = perpendiculares[max(0, y - tol):min(alt, y + tol + 1),
+                                 max(0, x - tol):min(larg, x + tol + 1)]
+        return cv2.countNonZero(janela) > 0
+    manter = [toca(x1, y1) or toca(x2, y2) for x1, y1, x2, y2 in segs]
+    return segs[np.array(manter, bool)] if len(segs) else segs
+
+
+def desenhar_grade(shape, horiz, vert, espessura=3, extensao=6):
     """Redesenha os segmentos numa imagem preta.
 
     Cada segmento e prolongado `extensao` px nas duas pontas para garantir que
@@ -158,17 +179,24 @@ def recortar(img, caixa, folga=2):
     return img[y + folga:y + h - folga, x + folga:x + w - folga]
 
 
-def localizar(binaria, margem=0.01, div_h=25, div_v=30):
+def localizar(binaria, margem=0.01, div_h=20, div_v=24, frac_curta=1 / 3,
+              fech=5):
     """Executa a etapa 5 completa e devolve os intermediarios e as celulas."""
     b = limpar_margem(binaria, margem)
-    horiz, vert = realcar_linhas(b, div_h, div_v)
     lh, lv = comprimentos_kernel(b.shape, div_h, div_v)
+    horiz, vert = realcar_linhas(b, div_h, div_v)
+    frag_h, frag_v = realcar_linhas(b, div_h, div_v, frac_curta)
 
-    seg_h, _ = detectar_segmentos(horiz, lh)
-    _, seg_v = detectar_segmentos(vert, lv)
-    # o Hough so acrescenta: fecha falhas nas linhas, mas pode deixar frestas
-    # nos cantos; a uniao com a mascara realcada garante o que foi observado
+    seg_h, _ = detectar_segmentos(frag_h, lh)
+    _, seg_v = detectar_segmentos(frag_v, lv)
+    vazio = np.empty((0, 4), int)
+    perp_h = vert | desenhar_grade(b.shape, vazio, seg_v)
+    perp_v = horiz | desenhar_grade(b.shape, seg_h, vazio)
+    seg_h, seg_v = ancorados(seg_h, perp_h), ancorados(seg_v, perp_v)
+
     grade = desenhar_grade(b.shape, seg_h, seg_v) | horiz | vert
+    grade = cv2.morphologyEx(grade, cv2.MORPH_CLOSE,
+                             np.ones((fech, fech), np.uint8))
 
     caixas = extrair_celulas(grade)
     return {'linhas_h': horiz, 'linhas_v': vert,

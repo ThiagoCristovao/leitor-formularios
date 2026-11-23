@@ -1,10 +1,17 @@
-"""Roda as etapas 1 a 5 sobre o formulario sintetico e mede o erro.
+"""Roda as etapas 1 a 6 sobre o formulario sintetico e mede o erro.
 
 Uso:  python scripts/testar_etapas.py [n_sementes]
 
-A semente 0 gera as imagens intermediarias em saidas/. Com n_sementes > 1,
-repete o teste com outras perspectivas e ruidos e imprime um resumo, com e
-sem falhas artificiais nas linhas da tabela.
+A semente 0 gera as imagens intermediarias em saidas/, com digitos impressos
+e com manuscrito simulado. Com n_sementes > 1, repete o teste com outras
+perspectivas, ruidos e caligrafias e imprime um resumo por cenario:
+
+- impresso, manuscrito: cenarios normais. A grade tem de sair completa, a
+  segmentacao tem de acertar todas as celulas vazias e preenchidas e ao
+  menos 99% dos caracteres tem de ter IoU >= 0,7 com o gabarito (um digito
+  que invade a linha da caixa sai cortado; ver README).
+- com falhas: estresse, apenas informativo. Abre 25 falhas de 4x4 px nas
+  linhas da tabela (cerca de duas por celula).
 """
 
 import sys
@@ -16,18 +23,24 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.gerar_sintetico import (ALT, CAMPOS, LARG, VALORES,   # noqa: E402
                                      folha_frontal, fotografar)
-from src import pipeline, folha as mf, grade                             # noqa: E402
+from src import pipeline, folha as mf, grade, segmentacao          # noqa: E402
 
 IOU_MIN = 0.7
-N_FALHAS = 25          # falhas de 4x4 px abertas nas linhas (~2 por celula)
+CARACTERES_MIN = 0.99
+N_FALHAS = 25
+LINHAS_ESP = [len(v) for v in VALORES]
 
 
-def celulas_esperadas(celulas, cantos, H):
-    """Leva as celulas da vista frontal para a imagem retificada (H . M)."""
+def projetar(caixas, cantos, H):
+    """Leva caixas da vista frontal para a imagem retificada (H . M)."""
     src = np.float32([[0, 0], [LARG - 1, 0], [LARG - 1, ALT - 1], [0, ALT - 1]])
     T = H @ cv2.getPerspectiveTransform(src, np.float32(cantos))
     saida = []
-    for x, y, w, h in celulas:
+    for c in caixas:
+        if c is None:
+            saida.append(None)
+            continue
+        x, y, w, h = c
         p = np.float32([[x, y], [x + w, y], [x + w, y + h], [x, y + h]])
         q = cv2.perspectiveTransform(p[None], T)[0]
         x0, y0 = q.min(axis=0)
@@ -45,18 +58,19 @@ def iou(a, b):
     return inter / (aw * ah + bw * bh - inter)
 
 
-def avaliar_grade(detectadas, esperadas):
-    """Associa cada celula esperada a detectada de maior IoU."""
-    ious, dists = [], []
+def centro(c):
+    return np.array([c[0] + c[2] / 2, c[1] + c[3] / 2])
+
+
+def associar(detectadas, esperadas):
+    """Para cada celula esperada, o indice da detectada de maior IoU (ou None)."""
+    pares = []
     for e in esperadas:
-        melhor = max(detectadas, key=lambda d: iou(d, e), default=None)
-        if melhor is None or iou(melhor, e) < IOU_MIN:
-            continue
-        ious.append(iou(melhor, e))
-        ce = np.array([e[0] + e[2] / 2, e[1] + e[3] / 2])
-        cd = np.array([melhor[0] + melhor[2] / 2, melhor[1] + melhor[3] / 2])
-        dists.append(np.linalg.norm(ce - cd))
-    return len(ious), np.array(ious), np.array(dists)
+        k = max(range(len(detectadas)), key=lambda i: iou(detectadas[i], e),
+                default=None)
+        pares.append(k if k is not None and iou(detectadas[k], e) >= IOU_MIN
+                     else None)
+    return pares
 
 
 def abrir_falhas(binaria, n, semente):
@@ -73,8 +87,47 @@ def abrir_falhas(binaria, n, semente):
     return b
 
 
-def rodar(semente, salvar=False, falhas=0):
-    frontal, celulas_gt = folha_frontal()
+def salvar_imagens(prefixo, foto, r, esperadas, caract_esp):
+    g = r['grade']
+    vis = foto.copy()
+    cv2.polylines(vis, [r['vertices'].astype(int)], True, (0, 255, 0), 3)
+    cv2.imwrite(f'saidas/{prefixo}etapa2_deteccao.png', vis)
+    cv2.imwrite(f'saidas/{prefixo}etapa3_retificada.png', r['retificada'])
+    cv2.imwrite(f'saidas/{prefixo}etapa4_binaria.png', r['binaria'])
+    cv2.imwrite(f'saidas/{prefixo}etapa5a_linhas.png', g['linhas_h'] | g['linhas_v'])
+    cv2.imwrite(f'saidas/{prefixo}etapa5b_grade.png', g['grade'])
+
+    # celulas (verde) e caracteres (azul) detectados; gabarito em vermelho
+    vis = r['retificada'].copy()
+    for c in esperadas + [c for c in caract_esp if c is not None]:
+        x, y, w, h = map(int, c)
+        cv2.rectangle(vis, (x, y), (x + w, y + h), (0, 0, 255), 1)
+    for i, linha in enumerate(r['caracteres']):
+        for j, s in enumerate(linha):
+            x, y, w, h = s['celula']
+            cv2.rectangle(vis, (x, y), (x + w, y + h), (0, 200, 0), 2)
+            cv2.putText(vis, f'{i}.{j}', (x + 2, y + 12),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.35, (200, 0, 0), 1)
+            if s['caixa']:
+                x, y, w, h = s['caixa']
+                cv2.rectangle(vis, (x, y), (x + w, y + h), (255, 120, 0), 1)
+    cv2.imwrite(f'saidas/{prefixo}etapa5c_celulas.png', vis)
+
+    # mosaico dos caracteres normalizados 28x28, uma linha por campo
+    vazio = np.full((28, 28), 60, np.uint8)
+    n_col = max(len(l) for l in r['caracteres'])
+    linhas = []
+    for linha in r['caracteres']:
+        tiles = [s['normalizado'] if not s['vazia'] else vazio for s in linha]
+        tiles += [np.zeros((28, 28), np.uint8)] * (n_col - len(tiles))
+        linhas.append(np.hstack([np.pad(t, 2, constant_values=128) for t in tiles]))
+    mosaico = cv2.resize(np.vstack(linhas), None, fx=4, fy=4,
+                         interpolation=cv2.INTER_NEAREST)
+    cv2.imwrite(f'saidas/{prefixo}etapa6_caracteres.png', mosaico)
+
+
+def rodar(semente, manuscrito=False, falhas=0, salvar=None):
+    frontal, celulas_gt, digitos_gt = folha_frontal(manuscrito, semente)
     foto, cantos = fotografar(frontal, semente)
 
     r = pipeline.processar(foto, metodo_bin='gauss')
@@ -84,77 +137,104 @@ def rodar(semente, salvar=False, falhas=0):
         r['binaria'] = abrir_falhas(r['binaria'], falhas, semente)
         r['grade'] = grade.localizar(r['binaria'])
         r['celulas'] = r['grade']['celulas']
+        r['caracteres'] = segmentacao.segmentar(r['binaria'], r['celulas'])
 
     erro_v = np.linalg.norm(r['vertices'] - mf.ordenar_vertices(cantos), axis=1)
     detectadas = [c for linha in r['celulas'] for c in linha]
-    esperadas = celulas_esperadas(celulas_gt, cantos, r['H'])
-    acertos, ious, dists = avaliar_grade(detectadas, esperadas)
+    segs = [s for linha in r['caracteres'] for s in linha]
+    esperadas = projetar(celulas_gt, cantos, r['H'])
+    caract_esp = projetar([c for _, c in digitos_gt], cantos, r['H'])
+    pares = associar(detectadas, esperadas)
 
-    if salvar:
-        g = r['grade']
-        vis = foto.copy()
-        cv2.polylines(vis, [r['vertices'].astype(int)], True, (0, 255, 0), 3)
-        cv2.imwrite('saidas/etapa2_deteccao.png', vis)
-        cv2.imwrite('saidas/etapa3_retificada.png', r['retificada'])
-        cv2.imwrite('saidas/etapa4_binaria.png', r['binaria'])
-        cv2.imwrite('saidas/etapa5a_linhas.png', g['linhas_h'] | g['linhas_v'])
-        cv2.imwrite('saidas/etapa5b_grade.png', g['grade'])
+    # etapa 5
+    ious_cel = [iou(detectadas[k], e) for k, e in zip(pares, esperadas)
+                if k is not None]
+    dists = [np.linalg.norm(centro(detectadas[k]) - centro(e))
+             for k, e in zip(pares, esperadas) if k is not None]
 
-        vis = r['retificada'].copy()
-        for x, y, w, h in esperadas:
-            cv2.rectangle(vis, (int(x), int(y)), (int(x + w), int(y + h)),
-                          (0, 0, 255), 1)
-        for i, linha in enumerate(r['celulas']):
-            for j, (x, y, w, h) in enumerate(linha):
-                cv2.rectangle(vis, (x, y), (x + w, y + h), (0, 200, 0), 2)
-                cv2.putText(vis, f'{i}.{j}', (x + 2, y + 12),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.35, (200, 0, 0), 1)
-        cv2.imwrite('saidas/etapa5c_celulas.png', vis)
+    # etapa 6: so nas celulas que a etapa 5 encontrou
+    vazia_ok, vazia_tot, ious_car = 0, 0, []
+    for k, ce in zip(pares, caract_esp):
+        if k is None:
+            continue
+        s = segs[k]
+        vazia_tot += 1
+        vazia_ok += s['vazia'] == (ce is None)
+        if ce is not None and not s['vazia']:
+            ious_car.append(iou(s['caixa'], ce))
 
+    if salvar is not None:
+        salvar_imagens(salvar, foto, r, esperadas, caract_esp)
+
+    acertos = sum(k is not None for k in pares)
+    por_linha = [len(l) for l in r['celulas']]
     return {'erro_v': erro_v, 'n_det': len(detectadas), 'n_esp': len(esperadas),
-            'acertos': acertos, 'ious': ious, 'dists': dists,
-            'por_linha': [len(l) for l in r['celulas']],
+            'acertos': acertos, 'ious': np.array(ious_cel), 'dists': np.array(dists),
+            'por_linha': por_linha,
+            'grade_ok': acertos == len(esperadas) == len(detectadas)
+            and por_linha == LINHAS_ESP,
+            'vazia_ok': vazia_ok, 'vazia_tot': vazia_tot,
+            'ious_car': np.array(ious_car),
+            'n_preenchidas': sum(d is not None for d, _ in digitos_gt),
             'retificada': r['retificada'].shape[:2]}
 
 
+def relatorio_semente(titulo, r):
+    print(f'== {titulo} ==')
+    print('erro por vertice (px):', r['erro_v'].round(1),
+          '| medio:', r['erro_v'].mean().round(2), '| retificada:', r['retificada'])
+    print(f"etapa 5: {r['n_det']} celulas detectadas, {r['n_esp']} esperadas, "
+          f"{r['acertos']} com IoU >= {IOU_MIN} | por linha: {r['por_linha']} "
+          f"(esperado {LINHAS_ESP}: {', '.join(CAMPOS)})")
+    if r['acertos']:
+        print(f"         IoU medio {r['ious'].mean():.3f} | "
+              f"erro medio de centro {r['dists'].mean():.2f} px")
+    ic = r['ious_car']
+    print(f"etapa 6: vazia/preenchida correta em {r['vazia_ok']}/{r['vazia_tot']} | "
+          f"caracteres com IoU >= {IOU_MIN}: {np.sum(ic >= IOU_MIN)}/{r['n_preenchidas']}"
+          + (f" | IoU medio {ic.mean():.3f}" if len(ic) else ''))
+
+
+def resumo(n, manuscrito, falhas):
+    res = [rodar(s, manuscrito, falhas) for s in range(n)]
+    validos = [x for x in res if x is not None]
+    grade_ok = sum(x['grade_ok'] for x in validos)
+    vok = sum(x['vazia_ok'] for x in validos)
+    vtot = sum(x['vazia_tot'] for x in validos)
+    ic = np.concatenate([x['ious_car'] for x in validos])
+    npre = sum(x['n_preenchidas'] for x in validos)
+    car_ok = int(np.sum(ic >= IOU_MIN))
+    titulo = ('manuscrito' if manuscrito else 'impresso') + \
+        (f', {falhas} falhas nas linhas' if falhas else '')
+    print(f'{titulo:32s} folha {len(validos)}/{n} | grade completa {grade_ok}/{n} | '
+          f'vazia/preenchida {vok}/{vtot} | caracteres IoU >= {IOU_MIN} '
+          f'{car_ok}/{npre} (IoU medio {ic.mean():.3f})')
+    return (len(validos) == n and grade_ok == n and vok == vtot
+            and car_ok >= CARACTERES_MIN * npre)
+
+
 def main():
-    n_sementes = int(sys.argv[1]) if len(sys.argv) > 1 else 1
+    n = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     Path('saidas').mkdir(exist_ok=True)
 
-    linhas_esp = [len(v) for v in VALORES]
+    ok = True
+    for manuscrito, prefixo in ((False, ''), (True, 'manuscrito_')):
+        r = rodar(0, manuscrito, salvar=prefixo)
+        if r is None:
+            print('FALHA: folha nao detectada')
+            return 1
+        relatorio_semente('manuscrito simulado, semente 0' if manuscrito
+                          else 'impresso, semente 0', r)
+        ok &= (r['grade_ok'] and r['vazia_ok'] == r['vazia_tot']
+               and np.sum(r['ious_car'] >= IOU_MIN) == r['n_preenchidas'])
 
-    r = rodar(0, salvar=True)
-    if r is None:
-        print('FALHA: folha nao detectada')
-        return 1
-    print('erro por vertice (px):', r['erro_v'].round(1),
-          '| medio:', r['erro_v'].mean().round(2))
-    print('retificada:', r['retificada'])
-    print(f"celulas: {r['n_det']} detectadas, {r['n_esp']} esperadas, "
-          f"{r['acertos']} com IoU >= {IOU_MIN}")
-    print('celulas por linha:', r['por_linha'], '| esperado:', linhas_esp,
-          f'({", ".join(CAMPOS)})')
-    if r['acertos']:
-        print(f"IoU medio: {r['ious'].mean():.3f} (min {r['ious'].min():.3f})"
-              f" | erro medio de centro: {r['dists'].mean():.2f} px")
-    ok = (r['acertos'] == r['n_esp'] == r['n_det']
-          and r['por_linha'] == linhas_esp)
-
-    for falhas in ((0, N_FALHAS) if n_sementes > 1 else ()):
-        res = [rodar(s, falhas=falhas) for s in range(n_sementes)]
-        validos = [x for x in res if x is not None]
-        perfeitos = sum(x['acertos'] == x['n_esp'] == x['n_det']
-                        and x['por_linha'] == linhas_esp for x in validos)
-        ious = np.concatenate([x['ious'] for x in validos])
-        dists = np.concatenate([x['dists'] for x in validos])
-        ev = np.concatenate([x['erro_v'] for x in validos])
-        titulo = f'com {falhas} falhas nas linhas' if falhas else 'linhas intactas'
-        print(f'\n{n_sementes} sementes, {titulo}: folha detectada em '
-              f'{len(validos)}, grade completa e sem falsos positivos em {perfeitos}')
-        print(f'erro medio dos vertices: {ev.mean():.2f} px | '
-              f'IoU medio: {ious.mean():.3f} | '
-              f'erro medio de centro: {dists.mean():.2f} px')
-        ok = ok and perfeitos == n_sementes
+    if n > 1:
+        print(f'\nresumo em {n} sementes:')
+        ok &= resumo(n, False, 0)
+        ok &= resumo(n, True, 0)
+        print('estresse (informativo):')
+        resumo(n, False, N_FALHAS)
+        resumo(n, True, N_FALHAS)
 
     print('\nOK' if ok else '\nFALHA')
     return 0 if ok else 1
