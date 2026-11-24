@@ -17,7 +17,7 @@ em formato estruturado.
 | 5 | Localização da grade (morfologia + Hough + contornos) | pronta |
 | 6 | Segmentação dos caracteres (componentes conexos) | pronta |
 | 7 | Classificação (CNN, MLP, template matching) | pronta |
-| 8 | Saída estruturada e métricas | pendente |
+| 8 | Saída estruturada (JSON) e métricas | pronta |
 
 ## Instalação
 
@@ -113,23 +113,67 @@ Quase todos os erros vêm daí, e não da escrita em si.
 Tempo por folha em CPU: etapa 5 ~36 ms, etapa 6 ~2 ms, etapa 7 com a CNN
 ~2 ms. O pipeline completo leva ~56 ms.
 
-### Sobre uma imagem real
+### Lendo fotos
+
+```bash
+python scripts/ler_formulario.py foto1.jpg foto2.jpg --saida leitura.json --visualizar saidas/leituras
+```
+
+Para cada foto, a saída traz, por campo, o valor lido, as caixas (com `_` nas
+caixas em branco), a confiança de cada dígito e se o campo precisa de revisão,
+com os motivos:
+
+```json
+"MATRICULA": {
+  "valor": "3246666", "caixas": "3246_666", "confianca": 0.5088,
+  "digitos": [{"rotulo": 3, "confianca": 1.0, "caixa": [354, 207, 26, 33]}, ...,
+              null, {"rotulo": 6, "confianca": 0.5088, "caixa": [609, 211, 49, 28]}, ...],
+  "revisar": true,
+  "motivos": ["8 caixas detectadas, 7 esperadas", "confianca 0.51 na caixa 6",
+              "caixa em branco entre digitos"]
+}
+```
+
+(Saída real de uma folha sintética. A verdade era `3246066`: um traço do "0"
+dividiu a célula em duas, que saíram como `_` e `6`. O campo foi para revisão
+por três motivos.)
+
+`--visualizar` grava a folha retificada com as leituras desenhadas: verde para
+campo aceito, vermelho para revisar. Em Python:
 
 ```python
 import cv2
-from src import classificacao, pipeline
+from src import classificacao, pipeline, saida
 
 cnn = classificacao.carregar('cnn')        # ou 'mlp', 'template'
 r = pipeline.processar(cv2.imread('data/brutas/foto01.jpg'), classificador=cnn)
-
-# r['caracteres'] tem uma lista por linha do formulario (um campo por linha);
-# cada celula traz 'vazia', 'caixa' (na folha retificada), 'normalizado'
-# (28x28), 'rotulo' e 'confianca'
-for linha in r['caracteres']:
-    print(''.join(str(c['rotulo']) for c in linha if not c['vazia']))
+campos = saida.estruturar(r, classificador=cnn)['campos']
 ```
 
 Sem `classificador`, o pipeline roda só até a etapa 6 e não importa o PyTorch.
+
+### Medindo na base real
+
+Os rótulos vão em `data/rotulos/rotulos.csv`, com uma linha por foto de
+`data/brutas/`, um caractere por caixa e `_` para caixa em branco:
+
+```
+arquivo,MATRICULA,IDADE,TURMA,NOTA
+foto01.jpg,2368072,23,7,95
+foto02.jpg,1940553,19,3,8_
+```
+
+Se editar o CSV numa planilha, formate as colunas como **texto**. Senão, a
+planilha apaga zeros à esquerda (`0078660` vira `78660`). Depois:
+
+```bash
+python scripts/avaliar_base.py
+```
+
+O script imprime as métricas da etapa 8 para os três classificadores e sugere
+o limiar de confiança. Também grava a curva `saidas/etapa8_cobertura.png` e o
+detalhe de cada campo em `saidas/etapa8_relatorio.json`. Os limiares em uso
+(`saida.LIMIARES`) vêm do sintético e **devem ser recalibrados com a base real**.
 
 ## Etapa 5 — localização da grade
 
@@ -165,8 +209,9 @@ fundo.
 3. **Células por `findContours` com `RETR_TREE`.** As células são os contornos
    *com pai* na hierarquia (os buracos dentro das caixas), filtrados por área,
    proporção e retangularidade. Isso descarta os vãos estreitos entre caixas
-   vizinhas e o interior da moldura. Depois são agrupadas em linhas pelo centro
-   vertical e ordenadas da esquerda para a direita.
+   vizinhas e o interior da moldura. Depois são agrupadas em linhas por
+   sobreposição vertical e ordenadas da esquerda para a direita. Comparar faixas
+   verticais, e não centros, mantém na linha uma célula que saiu encolhida.
 
 **Como se chegou aqui.** Cada versão passou no teste da época e caiu no tipo de
 dígito seguinte. Primeiro, um fechamento direcional *antes* da abertura emendava
@@ -236,6 +281,59 @@ proporção, espessura do traço (erosão e dilatação) e traços partidos.
 
 As fotos reais (`data/brutas/`, ~350 dígitos) são poucas para treinar do zero.
 Elas servem para medir o desempenho real e, se preciso, para um ajuste fino.
+
+## Etapa 8 — saída estruturada e métricas
+
+Implementada em `src/saida.py`.
+
+**Linhas → campos.** O layout do formulário (`saida.LAYOUT`) lista os campos de
+cima para baixo com o número de caixas de cada um. As linhas detectadas são
+associadas aos campos por programação dinâmica, como numa distância de edição:
+casar uma linha com um campo custa a diferença no número de caixas, e pular uma
+linha espúria ou um campo não encontrado custa o seu número de caixas. Assim,
+uma linha a mais ou a menos não desloca todos os campos seguintes.
+
+**Revisão.** Um campo é marcado para revisão, com o motivo, quando:
+- não foi encontrado, ou tem um número de caixas diferente do layout;
+- algum dígito tem confiança abaixo do limiar do classificador;
+- há caixa em branco entre dígitos (`23_8`);
+- está inteiro em branco. Num cadastro, isso quase sempre é um dígito que as
+  etapas 5 e 6 perderam, como um "1" colado à parede da caixa.
+
+**Métricas** (`saida.comparar` e `saida.agregar`):
+- acurácia por campo (todos os dígitos certos) e por caixa (posição a posição,
+  incluindo as em branco);
+- CER, a distância de edição sobre o total de caracteres;
+- fração de campos para revisão e acurácia dos aceitos;
+- **erros não sinalizados**: campos errados aceitos sem revisão, o número que
+  importa quando o sistema confia nas leituras aceitas;
+- fração dos erros que a revisão pega;
+- curva de **cobertura × acurácia** por limiar de confiança.
+
+### Resultados no sintético (300 folhas manuscritas, 1200 campos)
+
+Duas bases exportadas com `gerar_sintetico.py --base`, como JPEG, cada uma com
+escrita real do MNIST teste e brancos só no fim dos campos. A primeira
+(sementes 1000–1299) foi usada para escolher os limiares e a segunda
+(5000–5299) para verificá-los:
+
+| Base de teste | Campo certo | CER | Revisar | Acerto dos aceitos | Erro não sinalizado | Erros pegos |
+|---|---|---|---|---|---|---|
+| Template (limiar 0,91) | 82,5% | 6,8% | 92,9% | 100% | 0,0% | 100% |
+| MLP (0,98) | 93,3% | 2,7% | 21,2% | 99,0% | 0,8% | 89% |
+| **CNN (0,97)** | **95,2%** | **1,8%** | **10,7%** | **99,5%** | **0,4%** | **91%** |
+
+Com a CNN, 89% dos campos são aceitos automaticamente com 99,5% de acerto, e
+a revisão humana fica com os 11% restantes, onde está a maior parte dos erros.
+A confiança do template quase não separa acerto de erro: ele só não erra porque
+manda 93% dos campos para revisão.
+
+**Sobre o limiar da CNN.** Na base de calibração, 0,95 já atingia a meta de
+99,5% nos aceitos, mas na de teste ficou em 99,4%. O valor 0,97 atinge a meta
+nas duas. Com ~1200 campos por base, poucos erros mudam essa conta; o limiar
+definitivo deve sair da base real. Também testei aceitar só quando CNN e MLP
+concordam (consenso): melhorou a base de calibração, mas não a de teste, então
+ficou de fora.
 
 ## Estrutura
 

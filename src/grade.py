@@ -179,23 +179,26 @@ def extrair_celulas(grade, area_min=400, area_max_frac=0.05,
     return caixas
 
 
-def ordenar_celulas(caixas, tol_frac=0.5):
-    """Agrupa as caixas em linhas (pela coordenada y) e ordena cada linha em x.
+def ordenar_celulas(caixas, sobrep_min=0.5):
+    """Agrupa as caixas em linhas e ordena cada linha em x.
 
-    Duas caixas ficam na mesma linha se os centros verticais diferem menos que
-    `tol_frac` da altura mediana. Devolve uma lista de linhas; cada linha e
-    uma lista de caixas (x, y, w, h) da esquerda para a direita.
+    Uma caixa entra na linha corrente se a sua faixa vertical se sobrepoe a
+    da linha em ao menos `sobrep_min` da menor das duas alturas. Comparar
+    faixas, e nao centros, mantem na linha uma celula que saiu encolhida ou
+    deslocada. Devolve uma lista de linhas; cada linha e uma lista de caixas
+    (x, y, w, h) da esquerda para a direita.
     """
-    if not caixas:
-        return []
-    tol = tol_frac * np.median([h for _, _, _, h in caixas])
     linhas = []
     for c in sorted(caixas, key=lambda c: c[1] + c[3] / 2):
-        cy = c[1] + c[3] / 2
-        if linhas and abs(cy - linhas[-1]['cy']) <= tol:
-            linhas[-1]['caixas'].append(c)
-        else:
-            linhas.append({'cy': cy, 'caixas': [c]})
+        y0, y1 = c[1], c[1] + c[3]
+        if linhas:
+            l = linhas[-1]
+            sobrep = min(y1, l['y1']) - max(y0, l['y0'])
+            if sobrep >= sobrep_min * min(y1 - y0, l['y1'] - l['y0']):
+                l['caixas'].append(c)
+                l['y0'], l['y1'] = min(l['y0'], y0), max(l['y1'], y1)
+                continue
+        linhas.append({'y0': y0, 'y1': y1, 'caixas': [c]})
     return [sorted(l['caixas'], key=lambda c: c[0]) for l in linhas]
 
 

@@ -12,6 +12,8 @@ digitos manuscritos passam a ser amostras reais de escrita a mao (use o
 conjunto de teste do MNIST, que os classificadores nao viram no treino).
 """
 
+from pathlib import Path
+
 import cv2
 import numpy as np
 
@@ -99,13 +101,18 @@ def digito_mnist(d, larg, alt, rng, mnist):
 
 
 def folha_frontal(manuscrito=False, semente=0, p_vazia=0.15, aleatorio=False,
-                  mnist=None):
+                  mnist=None, brancos='aleatorios'):
     """Desenha o formulario em vista frontal.
 
     Devolve (imagem, celulas, digitos). `celulas` sao as caixas (x, y, w, h)
     em ordem de leitura; `digitos` e alinhada a elas, com (caractere, caixa
     do digito) ou (None, None) para uma caixa em branco. Com `aleatorio`, cada
     caixa recebe um digito sorteado de 0 a 9 em vez dos de VALORES.
+
+    `brancos` (so no modo manuscrito): 'aleatorios' deixa cada caixa em branco
+    com probabilidade `p_vazia` (estressa a segmentacao); 'finais' imita o
+    preenchimento real: com probabilidade `p_vazia` um campo de mais de uma
+    caixa fica mais curto, com as ultimas caixas em branco.
     """
     rng = np.random.default_rng(semente)
     img = np.full((ALT, LARG, 3), 252, np.uint8)
@@ -119,7 +126,12 @@ def folha_frontal(manuscrito=False, semente=0, p_vazia=0.15, aleatorio=False,
         x = 330
         if aleatorio:
             valor = ''.join(str(v) for v in rng.integers(0, 10, len(valor)))
-        for d in valor:                       # uma caixa por digito
+        if manuscrito and brancos == 'finais':
+            n_usadas = len(valor)
+            if len(valor) > 1 and rng.random() < p_vazia:
+                n_usadas = int(rng.integers(1, len(valor)))
+            vazias = set(range(n_usadas, len(valor)))
+        for i_caixa, d in enumerate(valor):   # uma caixa por digito
             cv2.rectangle(img, (x, y), (x + CEL_W, y + CEL_H), (20, 20, 20), 2)
             celulas.append((x, y, CEL_W, CEL_H))
 
@@ -131,7 +143,8 @@ def folha_frontal(manuscrito=False, semente=0, p_vazia=0.15, aleatorio=False,
                             cv2.FONT_HERSHEY_SIMPLEX, 1.1, 255, 2)
                 opac = mascara / 255.0
                 tinta = (30, 30, 90)
-            elif rng.random() < p_vazia:
+            elif (i_caixa in vazias if brancos == 'finais'
+                  else rng.random() < p_vazia):
                 d = None
             else:
                 # interior da caixa, sem a linha de 2 px
@@ -177,7 +190,63 @@ def fotografar(frontal, semente=0):
     return foto, dst
 
 
+def exportar_base(pasta, n, modo='manuscrito', semente0=1000, mnist=None,
+                  qualidade=90):
+    """Grava uma base sintetica no formato da base real.
+
+    pasta/fotos/sint_NNN.jpg e pasta/rotulos.csv (coluna `arquivo` e uma por
+    campo; "_" marca caixa em branco). `modo`: 'impresso', 'fontes' ou
+    'manuscrito' (este exige `mnist`). As sementes comecam em `semente0` para
+    nao repetir as folhas dos testes.
+    """
+    pasta = Path(pasta)
+    (pasta / 'fotos').mkdir(parents=True, exist_ok=True)
+    linhas = ['arquivo,' + ','.join(CAMPOS)]
+    for i in range(n):
+        s = semente0 + i
+        frontal, _, digitos = folha_frontal(modo != 'impresso', s,
+                                            aleatorio=modo != 'impresso',
+                                            mnist=mnist if modo == 'manuscrito' else None,
+                                            brancos='finais')
+        foto, _ = fotografar(frontal, s)
+        nome = f'sint_{i:03d}.jpg'
+        cv2.imwrite(str(pasta / 'fotos' / nome), foto,
+                    [cv2.IMWRITE_JPEG_QUALITY, qualidade])
+        valores, k = [], 0
+        for v in VALORES:
+            valores.append(''.join(d or '_' for d, _ in digitos[k:k + len(v)]))
+            k += len(v)
+        linhas.append(nome + ',' + ','.join(valores))
+    (pasta / 'rotulos.csv').write_text('\n'.join(linhas) + '\n', encoding='utf-8')
+    return pasta
+
+
 if __name__ == '__main__':
+    import argparse
+    import sys
+
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--base', metavar='PASTA',
+                    help='exporta uma base sintetica (fotos JPEG + rotulos.csv)')
+    ap.add_argument('-n', type=int, default=50, help='folhas na base (padrao 50)')
+    ap.add_argument('--modo', default='manuscrito',
+                    choices=('impresso', 'fontes', 'manuscrito'))
+    ap.add_argument('--semente0', type=int, default=1000,
+                    help='primeira semente (use faixas diferentes para '
+                         'calibracao e teste)')
+    args = ap.parse_args()
+
+    if args.base:
+        mn = None
+        if args.modo == 'manuscrito':
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+            from src.mnist import carregar_mnist
+            mn = carregar_mnist('test')
+        print('base gravada em', exportar_base(args.base, args.n, args.modo,
+                                              args.semente0, mnist=mn))
+        raise SystemExit(0)
+
+    Path('saidas').mkdir(exist_ok=True)
     frontal, _, _ = folha_frontal()
     foto, cantos = fotografar(frontal)
     mao, _, _ = folha_frontal(manuscrito=True)
