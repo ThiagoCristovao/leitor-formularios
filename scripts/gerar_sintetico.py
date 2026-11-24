@@ -7,7 +7,9 @@ o erro de cada etapa.
 Por padrao os digitos sao impressos com uma fonte fixa. Com `manuscrito=True`
 cada digito e desenhado com variacoes que imitam escrita a mao (fonte,
 tamanho, espessura, inclinacao, posicao livre na caixa, tracos partidos) e
-algumas caixas ficam em branco.
+algumas caixas ficam em branco. Passando `mnist=(imagens, rotulos)`, os
+digitos manuscritos passam a ser amostras reais de escrita a mao (use o
+conjunto de teste do MNIST, que os classificadores nao viram no treino).
 """
 
 import cv2
@@ -74,12 +76,36 @@ def digito_manuscrito(d, larg, alt, rng):
     return mascara
 
 
-def folha_frontal(manuscrito=False, semente=0, p_vazia=0.15):
+def digito_mnist(d, larg, alt, rng, mnist):
+    """Opacidade (0 a 1) larg x alt com uma amostra do MNIST da classe `d`."""
+    imgs, rotulos = mnist
+    amostra = imgs[rng.choice(np.flatnonzero(rotulos == int(d)))]
+    x, y, w, h = cv2.boundingRect((amostra > 30).astype(np.uint8))
+    glifo = amostra[y:y + h, x:x + w]
+
+    f = rng.uniform(0.5, 0.85) * alt / h
+    f = min(f, larg / w)
+    glifo = cv2.resize(glifo, (max(1, round(w * f)), max(1, round(h * f))),
+                       interpolation=cv2.INTER_CUBIC)
+    h, w = glifo.shape
+    if rng.random() < 0.2:                           # encostado numa borda
+        ox = int(rng.choice([0, larg - w]))
+    else:
+        ox = int(rng.integers(0, larg - w + 1))
+    oy = int(rng.integers(0, alt - h + 1))
+    opac = np.zeros((alt, larg), np.float32)
+    opac[oy:oy + h, ox:ox + w] = np.clip(glifo / 255, 0, 1)
+    return opac
+
+
+def folha_frontal(manuscrito=False, semente=0, p_vazia=0.15, aleatorio=False,
+                  mnist=None):
     """Desenha o formulario em vista frontal.
 
     Devolve (imagem, celulas, digitos). `celulas` sao as caixas (x, y, w, h)
     em ordem de leitura; `digitos` e alinhada a elas, com (caractere, caixa
-    do digito) ou (None, None) para uma caixa em branco.
+    do digito) ou (None, None) para uma caixa em branco. Com `aleatorio`, cada
+    caixa recebe um digito sorteado de 0 a 9 em vez dos de VALORES.
     """
     rng = np.random.default_rng(semente)
     img = np.full((ALT, LARG, 3), 252, np.uint8)
@@ -91,28 +117,38 @@ def folha_frontal(manuscrito=False, semente=0, p_vazia=0.15):
         cv2.putText(img, campo, (70, y + 42), cv2.FONT_HERSHEY_SIMPLEX,
                     0.7, (20, 20, 20), 2)
         x = 330
+        if aleatorio:
+            valor = ''.join(str(v) for v in rng.integers(0, 10, len(valor)))
         for d in valor:                       # uma caixa por digito
             cv2.rectangle(img, (x, y), (x + CEL_W, y + CEL_H), (20, 20, 20), 2)
             celulas.append((x, y, CEL_W, CEL_H))
 
-            mascara = np.zeros((ALT, LARG), np.uint8)
+            opac = np.zeros((ALT, LARG), np.float32)
+            interior = (slice(y + 2, y + CEL_H - 1), slice(x + 2, x + CEL_W - 1))
             if not manuscrito:
+                mascara = np.zeros((ALT, LARG), np.uint8)
                 cv2.putText(mascara, d, (x + 16, y + 46),
                             cv2.FONT_HERSHEY_SIMPLEX, 1.1, 255, 2)
+                opac = mascara / 255.0
                 tinta = (30, 30, 90)
             elif rng.random() < p_vazia:
                 d = None
             else:
                 # interior da caixa, sem a linha de 2 px
-                mascara[y + 2:y + CEL_H - 1, x + 2:x + CEL_W - 1] = \
-                    digito_manuscrito(d, CEL_W - 3, CEL_H - 3, rng)
+                if mnist is not None:
+                    opac[interior] = digito_mnist(d, CEL_W - 3, CEL_H - 3,
+                                                  rng, mnist)
+                else:
+                    opac[interior] = digito_manuscrito(d, CEL_W - 3, CEL_H - 3,
+                                                       rng) / 255.0
                 tinta = (130, 50, 20) if rng.random() < 0.5 else (30, 30, 30)
 
             if d is None:
                 digitos.append((None, None))
             else:
-                img[mascara > 0] = tinta
-                digitos.append((d, cv2.boundingRect(mascara)))
+                a = opac[..., None]
+                img = (img * (1 - a) + np.array(tinta) * a).round().astype(np.uint8)
+                digitos.append((d, cv2.boundingRect((opac > 0.5).astype(np.uint8))))
             x += PASSO
         y += 110
     return img, celulas, digitos

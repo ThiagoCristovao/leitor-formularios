@@ -9,3 +9,5 @@ data/brutas/*
 *.pth
 *.h5
 .DS_Store
+data/mnist/
+modelos/

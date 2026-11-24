@@ -2,16 +2,22 @@
 
 Uso:  python scripts/testar_etapas.py [n_sementes]
 
-A semente 0 gera as imagens intermediarias em saidas/, com digitos impressos
-e com manuscrito simulado. Com n_sementes > 1, repete o teste com outras
-perspectivas, ruidos e caligrafias e imprime um resumo por cenario:
+A semente 0 gera as imagens intermediarias em saidas/ para cada tipo de
+digito. Com n_sementes > 1, repete o teste com outras perspectivas, ruidos e
+caligrafias e imprime um resumo por cenario. Tipos de digito:
 
-- impresso, manuscrito: cenarios normais. A grade tem de sair completa, a
-  segmentacao tem de acertar todas as celulas vazias e preenchidas e ao
-  menos 99% dos caracteres tem de ter IoU >= 0,7 com o gabarito (um digito
-  que invade a linha da caixa sai cortado; ver README).
-- com falhas: estresse, apenas informativo. Abre 25 falhas de 4x4 px nas
-  linhas da tabela (cerca de duas por celula).
+- impresso: os digitos fixos de VALORES, em fonte impressa;
+- fontes: caligrafia simulada com fontes Hershey, digitos sorteados;
+- manuscrito: escrita a mao real (conjunto de teste do MNIST), digitos
+  sorteados. Exige data/mnist/ (ver README); sem ele, o cenario e pulado.
+
+Sem falhas, os cenarios sao obrigatorios, com os limiares de LIMIARES:
+fracao de folhas com a grade completa, de celulas com vazia/preenchida
+correta e de caracteres com IoU >= 0,7 com o gabarito. Impresso e fontes
+exigem grade e vazia/preenchida perfeitas. O manuscrito real tolera poucos
+casos ambiguos por natureza (um "7" cuja barra liga as duas paredes da caixa
+vira linha da tabela; ver README). Com falhas (25 quadrados de 4x4 px
+apagados nas linhas, cerca de dois por celula) e estresse, so informativo.
 """
 
 import sys
@@ -23,12 +29,26 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.gerar_sintetico import (ALT, CAMPOS, LARG, VALORES,   # noqa: E402
                                      folha_frontal, fotografar)
-from src import pipeline, folha as mf, grade, segmentacao          # noqa: E402
+from src import pipeline, folha as mf, grade, segmentacao, mnist  # noqa: E402
 
 IOU_MIN = 0.7
-CARACTERES_MIN = 0.99
+#             grade completa, vazia/preenchida, caracteres IoU >= IOU_MIN
+LIMIARES = {'impresso': (1.0, 1.0, 0.99),
+            'fontes': (1.0, 1.0, 0.99),
+            'manuscrito': (0.95, 0.995, 0.99)}
 N_FALHAS = 25
 LINHAS_ESP = [len(v) for v in VALORES]
+_MNIST = {}
+
+
+def gerar_folha(modo, semente):
+    """Folha frontal do tipo de digito `modo` ('impresso', 'fontes', 'manuscrito')."""
+    if modo == 'impresso':
+        return folha_frontal(False, semente)
+    if modo == 'manuscrito' and 'teste' not in _MNIST:
+        _MNIST['teste'] = mnist.carregar_mnist('test')
+    return folha_frontal(True, semente, aleatorio=True,
+                         mnist=_MNIST.get('teste') if modo == 'manuscrito' else None)
 
 
 def projetar(caixas, cantos, H):
@@ -126,8 +146,8 @@ def salvar_imagens(prefixo, foto, r, esperadas, caract_esp):
     cv2.imwrite(f'saidas/{prefixo}etapa6_caracteres.png', mosaico)
 
 
-def rodar(semente, manuscrito=False, falhas=0, salvar=None):
-    frontal, celulas_gt, digitos_gt = folha_frontal(manuscrito, semente)
+def rodar(semente, modo='impresso', falhas=0, salvar=None):
+    frontal, celulas_gt, digitos_gt = gerar_folha(modo, semente)
     foto, cantos = fotografar(frontal, semente)
 
     r = pipeline.processar(foto, metodo_bin='gauss')
@@ -195,8 +215,8 @@ def relatorio_semente(titulo, r):
           + (f" | IoU medio {ic.mean():.3f}" if len(ic) else ''))
 
 
-def resumo(n, manuscrito, falhas):
-    res = [rodar(s, manuscrito, falhas) for s in range(n)]
+def resumo(n, modo, falhas):
+    res = [rodar(s, modo, falhas) for s in range(n)]
     validos = [x for x in res if x is not None]
     grade_ok = sum(x['grade_ok'] for x in validos)
     vok = sum(x['vazia_ok'] for x in validos)
@@ -204,37 +224,42 @@ def resumo(n, manuscrito, falhas):
     ic = np.concatenate([x['ious_car'] for x in validos])
     npre = sum(x['n_preenchidas'] for x in validos)
     car_ok = int(np.sum(ic >= IOU_MIN))
-    titulo = ('manuscrito' if manuscrito else 'impresso') + \
-        (f', {falhas} falhas nas linhas' if falhas else '')
+    titulo = modo + (f', {falhas} falhas nas linhas' if falhas else '')
     print(f'{titulo:32s} folha {len(validos)}/{n} | grade completa {grade_ok}/{n} | '
           f'vazia/preenchida {vok}/{vtot} | caracteres IoU >= {IOU_MIN} '
           f'{car_ok}/{npre} (IoU medio {ic.mean():.3f})')
-    return (len(validos) == n and grade_ok == n and vok == vtot
-            and car_ok >= CARACTERES_MIN * npre)
+    lim_grade, lim_vazia, lim_car = LIMIARES[modo]
+    return (len(validos) == n and grade_ok >= lim_grade * n
+            and vok >= lim_vazia * vtot and car_ok >= lim_car * npre)
 
 
 def main():
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 1
     Path('saidas').mkdir(exist_ok=True)
 
+    modos = ['impresso', 'fontes']
+    if mnist.disponivel():
+        modos.append('manuscrito')
+    else:
+        print('aviso: data/mnist/ ausente, cenario manuscrito pulado\n')
+
     ok = True
-    for manuscrito, prefixo in ((False, ''), (True, 'manuscrito_')):
-        r = rodar(0, manuscrito, salvar=prefixo)
+    for modo in modos:
+        r = rodar(0, modo, salvar='' if modo == 'impresso' else f'{modo}_')
         if r is None:
             print('FALHA: folha nao detectada')
             return 1
-        relatorio_semente('manuscrito simulado, semente 0' if manuscrito
-                          else 'impresso, semente 0', r)
+        relatorio_semente(f'{modo}, semente 0', r)
         ok &= (r['grade_ok'] and r['vazia_ok'] == r['vazia_tot']
                and np.sum(r['ious_car'] >= IOU_MIN) == r['n_preenchidas'])
 
     if n > 1:
         print(f'\nresumo em {n} sementes:')
-        ok &= resumo(n, False, 0)
-        ok &= resumo(n, True, 0)
+        for modo in modos:
+            ok &= resumo(n, modo, 0)
         print('estresse (informativo):')
-        resumo(n, False, N_FALHAS)
-        resumo(n, True, N_FALHAS)
+        for modo in modos:
+            resumo(n, modo, N_FALHAS)
 
     print('\nOK' if ok else '\nFALHA')
     return 0 if ok else 1

@@ -6,8 +6,10 @@ devolvida pela etapa 4.
 1. Realce das linhas: abertura morfologica com um elemento estruturante
    retangular horizontal (1 x Lh) e outro vertical (Lv x 1). So sobrevivem
    tracos mais compridos que o kernel, ou seja, as linhas da tabela; texto
-   impresso, digitos manuscritos e ruido sao removidos. Lh e Lv ficam perto
-   de 70% do lado de uma celula: o maior que ainda preserva as linhas.
+   impresso, digitos manuscritos e ruido sao removidos. Em duas passadas:
+   a primeira, com Lh e Lv proporcionais a folha, mede o tamanho mediano das
+   celulas; a segunda usa kernels de 90% do interior mediano, para remover
+   tambem tracos longos de digitos manuscritos.
 2. Grade: a abertura longa perde as linhas interrompidas (cada pedaco e
    menor que o kernel). Por isso o HoughLinesP roda sobre uma abertura
    curta (1/3 do kernel), que preserva os fragmentos, e exige o comprimento
@@ -15,7 +17,11 @@ devolvida pela etapa 4.
    linha so, enquanto tracos de digito, curtos, sao rejeitados. Os segmentos
    quase horizontais ou quase verticais, com ao menos uma ponta encostada
    numa linha perpendicular (linhas da tabela terminam em cantos), sao
-   redesenhados numa imagem limpa.
+   redesenhados numa imagem limpa. Antes, descarta-se todo segmento que
+   atravesse o interior de uma celula que a mascara realcada sozinha ja
+   fecha: o Hough so serve para tapar falhas, e uma linha de verdade nunca
+   passa por dentro de uma celula. Sem esse filtro, a lacuna do Hough
+   emendava tracos de digitos manuscritos reais em linhas falsas.
    A grade final e a uniao desse desenho com a mascara realcada, seguida de
    um fechamento 5x5 que sela frestas nos cantos. O fechamento e seguro aqui
    porque a grade ja nao contem digitos.
@@ -102,6 +108,26 @@ def ancorados(segs, perpendiculares, tol=8):
     return segs[np.array(manter, bool)] if len(segs) else segs
 
 
+def fora_das_celulas(segs, celulas, shape, margem=5):
+    """Descarta segmentos que passam pelo interior de alguma celula.
+
+    O interior e a caixa da celula encolhida `margem` px de cada lado, para
+    tolerar segmentos que correm rente a borda (a propria linha da caixa).
+    """
+    if not len(segs) or not celulas:
+        return segs
+    interior = np.zeros(shape[:2], np.uint8)
+    for x, y, w, h in celulas:
+        if w > 2 * margem and h > 2 * margem:
+            interior[y + margem:y + h - margem, x + margem:x + w - margem] = 255
+    manter = []
+    for x1, y1, x2, y2 in segs:
+        tela = np.zeros(shape[:2], np.uint8)
+        cv2.line(tela, (int(x1), int(y1)), (int(x2), int(y2)), 255, 1)
+        manter.append(cv2.countNonZero(tela & interior) == 0)
+    return segs[np.array(manter, bool)]
+
+
 def desenhar_grade(shape, horiz, vert, espessura=3, extensao=6):
     """Redesenha os segmentos numa imagem preta.
 
@@ -179,13 +205,12 @@ def recortar(img, caixa, folga=2):
     return img[y + folga:y + h - folga, x + folga:x + w - folga]
 
 
-def localizar(binaria, margem=0.01, div_h=20, div_v=24, frac_curta=1 / 3,
-              fech=5):
-    """Executa a etapa 5 completa e devolve os intermediarios e as celulas."""
-    b = limpar_margem(binaria, margem)
-    lh, lv = comprimentos_kernel(b.shape, div_h, div_v)
-    horiz, vert = realcar_linhas(b, div_h, div_v)
-    frag_h, frag_v = realcar_linhas(b, div_h, div_v, frac_curta)
+def _passada(b, longo_h, longo_v, lh, lv, frac_curta, fech):
+    """Uma passada da etapa 5 com kernels longos dados em pixels."""
+    horiz = _abrir(b, longo_h, True)
+    vert = _abrir(b, longo_v, False)
+    frag_h = _abrir(b, max(3, int(lh * frac_curta)), True)
+    frag_v = _abrir(b, max(3, int(lv * frac_curta)), False)
 
     seg_h, _ = detectar_segmentos(frag_h, lh)
     _, seg_v = detectar_segmentos(frag_v, lv)
@@ -194,11 +219,37 @@ def localizar(binaria, margem=0.01, div_h=20, div_v=24, frac_curta=1 / 3,
     perp_v = horiz | desenhar_grade(b.shape, seg_h, vazio)
     seg_h, seg_v = ancorados(seg_h, perp_h), ancorados(seg_v, perp_v)
 
-    grade = desenhar_grade(b.shape, seg_h, seg_v) | horiz | vert
-    grade = cv2.morphologyEx(grade, cv2.MORPH_CLOSE,
-                             np.ones((fech, fech), np.uint8))
+    k = np.ones((fech, fech), np.uint8)
+    ja_fechadas = extrair_celulas(cv2.morphologyEx(horiz | vert, cv2.MORPH_CLOSE, k))
+    seg_h = fora_das_celulas(seg_h, ja_fechadas, b.shape)
+    seg_v = fora_das_celulas(seg_v, ja_fechadas, b.shape)
 
-    caixas = extrair_celulas(grade)
+    grade = desenhar_grade(b.shape, seg_h, seg_v) | horiz | vert
+    grade = cv2.morphologyEx(grade, cv2.MORPH_CLOSE, k)
     return {'linhas_h': horiz, 'linhas_v': vert,
             'segmentos_h': seg_h, 'segmentos_v': seg_v,
-            'grade': grade, 'celulas': ordenar_celulas(caixas)}
+            'grade': grade, 'celulas': ordenar_celulas(extrair_celulas(grade))}
+
+
+def localizar(binaria, margem=0.01, div_h=20, div_v=24, frac_curta=1 / 3,
+              fech=5, frac_celula=0.9):
+    """Executa a etapa 5 completa e devolve os intermediarios e as celulas.
+
+    Duas passadas: a primeira, com kernels proporcionais a folha, so mede o
+    tamanho mediano das celulas. A segunda refaz a mascara realcada com
+    kernels de `frac_celula` do interior mediano. Digitos manuscritos reais
+    ocupam quase toda a caixa, e um kernel proporcional a folha deixava
+    passar a barra de um "7" ou a haste de um "4". O Hough continua com os
+    comprimentos da primeira passada, para tapar falhas.
+    """
+    b = limpar_margem(binaria, margem)
+    lh, lv = comprimentos_kernel(b.shape, div_h, div_v)
+    r = _passada(b, lh, lv, lh, lv, frac_curta, fech)
+
+    caixas = [c for linha in r['celulas'] for c in linha]
+    if len(caixas) >= 3:
+        larg = np.median([w for _, _, w, _ in caixas])
+        alt = np.median([h for _, _, _, h in caixas])
+        r = _passada(b, max(lh, int(frac_celula * larg)),
+                     max(lv, int(frac_celula * alt)), lh, lv, frac_curta, fech)
+    return r
