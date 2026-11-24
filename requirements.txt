@@ -4,3 +4,5 @@ matplotlib>=3.7
 # etapa 7; a versao so-CPU basta e e bem menor:
 #   pip install torch --index-url https://download.pytorch.org/whl/cpu
 torch>=2.0
+# notebooks/ (opcional):
+#   pip install ipykernel

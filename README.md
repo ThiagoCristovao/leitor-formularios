@@ -279,6 +279,12 @@ caractere segmentado na etapa 6. O aumento de dados, refeito a cada época,
 imita o que a etapa 6 entrega de uma foto: rotação de ±12°, cisalhamento,
 proporção, espessura do traço (erosão e dilatação) e traços partidos.
 
+**Comparação detalhada:** `notebooks/comparacao_classificadores.ipynb`, salvo
+já executado. Ele cobre custo, MNIST teste com teste de McNemar, robustez a
+rotação, espessura e traços partidos, o pipeline completo nos três cenários,
+a confiança como critério de revisão, a etapa 8 e uma galeria de discordâncias.
+Para reexecutar, ~3 min em CPU, é preciso o `ipykernel` no `.venv`.
+
 As fotos reais (`data/brutas/`, ~350 dígitos) são poucas para treinar do zero.
 Elas servem para medir o desempenho real e, se preciso, para um ajuste fino.
 
