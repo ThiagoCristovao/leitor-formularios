@@ -152,6 +152,38 @@ campos = saida.estruturar(r, classificador=cnn)['campos']
 
 Sem `classificador`, o pipeline roda só até a etapa 6 e não importa o PyTorch.
 
+### Formulário para impressão
+
+[`formulario/formulario_a4.pdf`](formulario/formulario_a4.pdf) é o formulário
+em branco, em A4. Ele tem os mesmos campos, caixas e proporções do sintético,
+na escala de 0,27 mm por pixel, com caixas de 14,9 × 16,2 mm e ~14 mm de
+margem. Imprima em **tamanho real** (100%, sem "ajustar à página"), em papel
+branco. Para fotografar, apoie a folha numa superfície escura e deixe as quatro
+bordas visíveis: a etapa 2 encontra a folha pelo contraste com o fundo. Para
+regerar o PDF:
+
+```bash
+python scripts/gerar_formulario.py          # --png grava também uma prévia
+```
+
+Validei o formulário preenchendo o PDF rasterizado com dígitos do MNIST de teste
+e simulando a foto (perspectiva, iluminação irregular, ruído):
+
+| resolução da folha | folhas | grade completa | campos certos | revisar | aceitos certos |
+|---|---|---|---|---|---|
+| 150 dpi | 100 | 99 | 97,0% | 8,3% | 99,5% |
+| 300 dpi | 60 | 60 | 93,8% | 16,2% | 98,0% |
+
+A folha em branco sai com as 12 caixas encontradas e os 4 campos marcados como
+"campo em branco".
+
+**Ponto a medir com as fotos reais.** A 300 dpi, que é a resolução de uma foto
+de celular retificada, o bloco fixo de 35 px da binarização adaptativa (etapa
+4) deixa oco o miolo de um traço grosso. O MNIST ampliado tem traço de ~1,4 mm,
+mais grosso que uma esferográfica, e um "1" oco é lido como "8". Retificar numa
+largura fixa de 800 px não resolveu de forma clara. O ajuste certo depende da
+espessura das canetas reais e deve ser feito com a base real.
+
 ### Medindo na base real
 
 Os rótulos vão em `data/rotulos/rotulos.csv`, com uma linha por foto de
@@ -347,6 +379,7 @@ ficou de fora.
 src/        módulos do pipeline, um por grupo de etapas
 scripts/    geração de dados sintéticos, treino e testes
 data/       brutas/ (fotos), mnist/ (fora do versionamento) e rotulos/
+formulario/ formulário em branco para impressão (A4, PDF)
 modelos/    classificadores treinados (fora do versionamento)
 notebooks/  experimentos e comparações
 saidas/     resultados gerados (fora do versionamento)
