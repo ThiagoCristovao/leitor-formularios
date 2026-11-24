@@ -231,7 +231,8 @@ def escrever_rotulos(caminho, rotulos, layout=LAYOUT):
     caminho = Path(caminho)
     caminho.parent.mkdir(parents=True, exist_ok=True)
     with open(caminho, 'w', newline='', encoding='utf-8') as f:
-        w = csv.DictWriter(f, fieldnames=['arquivo'] + [n for n, _ in layout])
+        w = csv.DictWriter(f, fieldnames=['arquivo'] + [n for n, _ in layout],
+                           lineterminator='\n')
         w.writeheader()
         for arquivo, campos in rotulos.items():
             w.writerow({'arquivo': arquivo, **campos})

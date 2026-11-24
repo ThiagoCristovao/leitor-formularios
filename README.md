@@ -184,6 +184,30 @@ mais grosso que uma esferográfica, e um "1" oco é lido como "8". Retificar num
 largura fixa de 800 px não resolveu de forma clara. O ajuste certo depende da
 espessura das canetas reais e deve ser feito com a base real.
 
+### Rotulando as fotos
+
+Com as fotos em `data/brutas/`:
+
+```bash
+python scripts/rotular.py                  # abre http://127.0.0.1:8765/
+```
+
+A ferramenta abre no navegador uma página local. Para cada foto, ela mostra a
+folha retificada e, por campo, o recorte de cada caixa com o dígito lido pela
+CNN e a confiança. O campo já vem preenchido com a leitura, e as caixas de
+confiança baixa ficam em laranja. Corrija o que estiver errado e aperte
+**Enter**: o rótulo é gravado e a página passa para a próxima foto sem rótulo.
+
+- Se a folha não for detectada, os campos vêm vazios. Clique na folha para
+  abrir a foto original e ler os valores nela.
+- A cada gravação, o CSV é relido e só a linha da foto é trocada. Dá para
+  parar e continuar depois, e para editar o arquivo em paralelo.
+
+**Viés de confirmação.** Com a sugestão, um erro da CNN que passe despercebido
+vira rótulo, e a CNN é depois medida contra ele. Confira todos os recortes, não
+só os destacados. Para uma base de teste sem esse viés, rotule com
+`--sem-sugestao`, que deixa os campos vazios e esconde a leitura.
+
 ### Medindo na base real
 
 Os rótulos vão em `data/rotulos/rotulos.csv`, com uma linha por foto de
