@@ -15,6 +15,11 @@ treino e uso vejam a mesma distribuicao; o aumento de dados imita escrita a
 mao fotografada (inclinacao, cisalhamento, espessura, tracos partidos).
 
 Todos recebem um lote uint8 (N, 28, 28) e devolvem (rotulos, confianca).
+
+Campos de letras (`saida.ALFABETOS`, a TURMA) usam uma CNN a parte, treinada
+com o EMNIST Letters (26 classes, A-Z) pelo mesmo caminho de dados. A saida
+dela e restrita ao alfabeto do campo. `carregar` devolve um `Leitor`, que
+junta o classificador de digitos escolhido e a CNN de letras.
 """
 
 from pathlib import Path
@@ -24,7 +29,8 @@ import numpy as np
 import torch
 from torch import nn
 
-from .mnist import PASTA_MNIST, carregar_mnist                    # noqa: F401
+from .mnist import PASTA_MNIST, carregar_emnist_letras, carregar_mnist  # noqa: F401
+from .saida import DIGITOS, LAYOUT, LETRAS, alfabeto, associar_linhas
 from .segmentacao import normalizar
 
 PASTA_MODELOS = Path(__file__).resolve().parents[1] / 'modelos'
@@ -39,8 +45,38 @@ def _mascara(img28, escala=2):
     return np.where(grande > 127, 255, 0).astype(np.uint8)
 
 
-def aumentar(mascara, rng):
-    """Variacoes de caligrafia e de segmentacao sobre uma mascara binaria."""
+def com_perninha(mascara, rng):
+    """Desenha no "1" o traco de entrada que a escrita brasileira usa.
+
+    No MNIST (escrita americana), o "1" e quase sempre um traco reto. Aqui se
+    escreve o "1" com um traco que desce do topo para a esquerda, e a rede
+    treinada so com o MNIST o lia como "4" ou "7". O traco parte do ponto
+    mais alto da tinta, desce para a esquerda num angulo de 25 a 60 graus e
+    tem 30% a 60% da altura do digito, com a espessura do proprio traco.
+    """
+    ys, xs = np.nonzero(mascara)
+    if len(ys) == 0:
+        return mascara
+    alt = ys.max() - ys.min() + 1
+    topo = ys == ys.min()
+    p = np.array([xs[topo].mean(), ys.min()])
+    esp = max(1, int(round(2 * cv2.distanceTransform(mascara, cv2.DIST_L2, 3).max())))
+    ang = np.radians(rng.uniform(25, 60))
+    comp = rng.uniform(0.30, 0.60) * alt
+    q = p + comp * np.array([-np.cos(ang), np.sin(ang)])
+    m = mascara.copy()
+    cv2.line(m, tuple(p.astype(int)), tuple(q.astype(int)), 255, esp)
+    return m
+
+
+def aumentar(mascara, rng, rotulo=None):
+    """Variacoes de caligrafia e de segmentacao sobre uma mascara binaria.
+
+    `rotulo=1` (digitos): metade dos "1" ganha o traco de entrada
+    (`com_perninha`).
+    """
+    if rotulo == 1 and rng.random() < 0.5:
+        mascara = com_perninha(mascara, rng)
     h, w = mascara.shape
     m = cv2.copyMakeBorder(mascara, h // 2, h // 2, w // 2, w // 2,
                            cv2.BORDER_CONSTANT, value=0)
@@ -72,13 +108,17 @@ def aumentar(mascara, rng):
     return m if cv2.countNonZero(m) else mascara
 
 
-def no_formato_do_pipeline(imgs, rng=None):
-    """Converte imagens 28x28 do MNIST para o formato da etapa 6."""
+def no_formato_do_pipeline(imgs, rng=None, rotulos=None):
+    """Converte imagens 28x28 do MNIST para o formato da etapa 6.
+
+    Com `rng`, aplica o aumento de dados; `rotulos` (so digitos) liga o
+    aumento especifico do "1".
+    """
     saida = np.empty((len(imgs), 28, 28), np.uint8)
     for i, img in enumerate(imgs):
         m = _mascara(img)
         if rng is not None:
-            m = aumentar(m, rng)
+            m = aumentar(m, rng, None if rotulos is None else int(rotulos[i]))
         saida[i] = normalizar(m)
     return saida
 
@@ -86,8 +126,9 @@ def no_formato_do_pipeline(imgs, rng=None):
 class _MNISTAumentado(torch.utils.data.Dataset):
     """Gera uma variacao nova de cada amostra a cada epoca."""
 
-    def __init__(self, imgs, rotulos, semente=0):
+    def __init__(self, imgs, rotulos, semente=0, digitos=True):
         self.imgs, self.rotulos, self.semente = imgs, rotulos, semente
+        self.digitos = digitos
         self.epoca = 0
 
     def __len__(self):
@@ -95,7 +136,8 @@ class _MNISTAumentado(torch.utils.data.Dataset):
 
     def __getitem__(self, i):
         rng = np.random.default_rng((self.semente, self.epoca, i))
-        x = no_formato_do_pipeline(self.imgs[i:i + 1], rng)[0]
+        rot = self.rotulos[i:i + 1].numpy() if self.digitos else None
+        x = no_formato_do_pipeline(self.imgs[i:i + 1], rng, rot)[0]
         return torch.from_numpy(x).float().div_(255).unsqueeze(0), self.rotulos[i]
 
 
@@ -105,33 +147,41 @@ def _iniciar_worker(_):
 
 # ---------------------------------------------------------------- redes
 
-def _rede(arquitetura):
+def _rede(arquitetura, n_classes=10):
     if arquitetura == 'mlp':
         return nn.Sequential(
             nn.Flatten(),
             nn.Linear(784, 256), nn.ReLU(), nn.Dropout(0.2),
             nn.Linear(256, 128), nn.ReLU(), nn.Dropout(0.2),
-            nn.Linear(128, 10))
+            nn.Linear(128, n_classes))
     return nn.Sequential(                                   # cnn
         nn.Conv2d(1, 32, 3), nn.BatchNorm2d(32), nn.ReLU(),
         nn.Conv2d(32, 64, 3), nn.BatchNorm2d(64), nn.ReLU(),
         nn.MaxPool2d(2), nn.Dropout(0.25),
         nn.Flatten(),
         nn.Linear(64 * 12 * 12, 128), nn.ReLU(), nn.Dropout(0.5),
-        nn.Linear(128, 10))
+        nn.Linear(128, n_classes))
 
 
 class Rede:
-    """MLP ou CNN em PyTorch, com a interface comum `prever`."""
+    """MLP ou CNN em PyTorch, com a interface comum `prever`.
 
-    def __init__(self, arquitetura):
-        self.nome = arquitetura.upper()
+    Com `classes=LETRAS`, a rede tem 26 saidas e e salva como
+    `<arquitetura>_letras.pth`.
+    """
+
+    def __init__(self, arquitetura, classes=DIGITOS):
+        self.classes = classes
+        self.letras = classes == LETRAS
+        self.nome = arquitetura.upper() + (' letras' if self.letras else '')
         self.arquitetura = arquitetura
-        self.modelo = _rede(arquitetura)
+        self.arquivo = arquitetura + ('_letras' if self.letras else '')
+        self.modelo = _rede(arquitetura, len(classes))
 
     def treinar(self, imgs, rotulos, epocas=10, lote=128, lr=1e-3,
                 workers=8, log=print):
-        dados = _MNISTAumentado(imgs, torch.from_numpy(rotulos))
+        dados = _MNISTAumentado(imgs, torch.from_numpy(rotulos),
+                                digitos=not self.letras)
         carregador = torch.utils.data.DataLoader(
             dados, batch_size=lote, shuffle=True, num_workers=workers,
             worker_init_fn=_iniciar_worker, persistent_workers=False)
@@ -158,21 +208,30 @@ class Rede:
         return self
 
     @torch.no_grad()
-    def prever(self, lote):
+    def prever(self, lote, permitidas=None):
+        """Classe mais provavel de cada amostra (indice em `self.classes`).
+
+        `permitidas`: subconjunto de `self.classes`; as demais sao excluidas
+        e a confianca e renormalizada entre as que sobram.
+        """
         self.modelo.eval()
         x = torch.from_numpy(np.asarray(lote, np.uint8)).float().div_(255)
-        prob = torch.softmax(self.modelo(x.unsqueeze(1)), dim=1)
+        logitos = self.modelo(x.unsqueeze(1))
+        if permitidas is not None and set(permitidas) != set(self.classes):
+            fora = torch.tensor([c not in permitidas for c in self.classes])
+            logitos[:, fora] = -torch.inf
+        prob = torch.softmax(logitos, dim=1)
         conf, rot = prob.max(dim=1)
         return rot.numpy(), conf.numpy()
 
     def salvar(self, pasta=PASTA_MODELOS):
         Path(pasta).mkdir(exist_ok=True)
-        torch.save(self.modelo.state_dict(), Path(pasta) / f'{self.arquitetura}.pth')
+        torch.save(self.modelo.state_dict(), Path(pasta) / f'{self.arquivo}.pth')
 
     @classmethod
-    def carregar(cls, arquitetura, pasta=PASTA_MODELOS):
-        r = cls(arquitetura)
-        r.modelo.load_state_dict(torch.load(Path(pasta) / f'{arquitetura}.pth',
+    def carregar(cls, arquitetura, pasta=PASTA_MODELOS, classes=DIGITOS):
+        r = cls(arquitetura, classes)
+        r.modelo.load_state_dict(torch.load(Path(pasta) / f'{r.arquivo}.pth',
                                             weights_only=True))
         r.modelo.eval()
         return r
@@ -231,22 +290,66 @@ class Template:
         return t
 
 
+class Leitor:
+    """Classificador de digitos + CNN de letras, para os campos de letras.
+
+    `nome` e `prever` sao os do classificador de digitos, de modo que os
+    scripts que so avaliam digitos tratam o Leitor como antes.
+    """
+
+    def __init__(self, digitos, letras=None):
+        self.digitos, self.letras = digitos, letras
+        self.nome = digitos.nome
+
+    def prever(self, lote):
+        return self.digitos.prever(lote)
+
+
 def carregar(nome, pasta=PASTA_MODELOS):
-    """Carrega um classificador treinado: 'template', 'mlp' ou 'cnn'."""
-    return Template.carregar(pasta) if nome == 'template' else Rede.carregar(nome, pasta)
+    """Carrega um classificador treinado: 'template', 'mlp' ou 'cnn'.
+
+    Junta a CNN de letras se `modelos/cnn_letras.pth` existir.
+    """
+    digitos = Template.carregar(pasta) if nome == 'template' else Rede.carregar(nome, pasta)
+    letras = (Rede.carregar('cnn', pasta, LETRAS)
+              if (Path(pasta) / 'cnn_letras.pth').exists() else None)
+    return Leitor(digitos, letras)
 
 
 # ---------------------------------------------------------------- uso
 
-def classificar(caracteres, classificador):
-    """Preenche 'rotulo' e 'confianca' nas celulas nao vazias da etapa 6."""
-    cheias = [c for linha in caracteres for c in linha if not c['vazia']]
-    if cheias:
-        rot, conf = classificador.prever(np.stack([c['normalizado'] for c in cheias]))
-        for c, r, p in zip(cheias, rot, conf):
-            c['rotulo'], c['confianca'] = int(r), float(p)
-    for linha in caracteres:
+def classificar(caracteres, classificador, alfabetos=None, layout=LAYOUT):
+    """Preenche 'rotulo' e 'confianca' nas celulas nao vazias da etapa 6.
+
+    As linhas sao associadas aos campos do layout; nas de um campo de letras
+    (`saida.ALFABETOS`), o rotulo e a letra (str) lida pela CNN de letras,
+    restrita ao alfabeto do campo. Nas demais, o digito (int).
+    `alfabetos={}` le todos os campos como digitos (base sintetica).
+    """
+    letras = getattr(classificador, 'letras', None)
+    campo_linha = associar_linhas([len(l) for l in caracteres], layout)
+    alfa_linha = {k: alfabeto(nome, alfabetos)
+                  for (nome, _), k in zip(layout, campo_linha) if k is not None}
+
+    grupos = {}                         # alfabeto -> celulas cheias
+    for k, linha in enumerate(caracteres):
         for c in linha:
             if c['vazia']:
                 c['rotulo'], c['confianca'] = None, None
+            else:
+                grupos.setdefault(alfa_linha.get(k, DIGITOS), []).append(c)
+
+    for alfa, cheias in grupos.items():
+        lote = np.stack([c['normalizado'] for c in cheias])
+        if set(alfa) <= set(DIGITOS):
+            rot, conf = classificador.prever(lote)
+            rot = [int(r) for r in rot]
+        else:
+            if letras is None:
+                raise ValueError('campo de letras sem modelo: falta modelos/cnn_letras.pth '
+                                 '(rode scripts/treinar_classificadores.py)')
+            idx, conf = letras.prever(lote, permitidas=alfa)
+            rot = [letras.classes[i] for i in idx]
+        for c, r, p in zip(cheias, rot, conf):
+            c['rotulo'], c['confianca'] = r, float(p)
     return caracteres

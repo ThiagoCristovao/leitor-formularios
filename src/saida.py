@@ -28,6 +28,23 @@ import numpy as np
 # Campos do formulario, de cima para baixo, com o numero de caixas de cada um.
 LAYOUT = (('MATRICULA', 7), ('IDADE', 2), ('TURMA', 1), ('NOTA', 2))
 
+DIGITOS = '0123456789'
+LETRAS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+
+# Caracteres aceitos em cada campo; campo ausente daqui aceita DIGITOS.
+# A TURMA e uma letra, lida pelo classificador de letras (EMNIST). Para
+# aceitar so as turmas que existem, restrinja o alfabeto (ex.: 'AB'): a
+# leitura passa a escolher a mais provavel entre elas.
+ALFABETOS = {'TURMA': LETRAS}
+
+# A base sintetica (gerar_sintetico.py) poe digitos em todos os campos.
+ALFABETOS_SINTETICO = {}
+
+
+def alfabeto(nome, alfabetos=None):
+    """Caracteres aceitos no campo `nome`."""
+    return (ALFABETOS if alfabetos is None else alfabetos).get(nome, DIGITOS)
+
 # Confianca minima para aceitar um digito sem revisao, por classificador.
 # Meta: >= 99,5% de acerto nos campos aceitos. Medido por
 # scripts/avaliar_base.py em duas bases sinteticas de 300 folhas manuscritas,
@@ -114,7 +131,7 @@ def estruturar(resultado, layout=LAYOUT, limiar=None, classificador=None):
                 continue
             if c.get('rotulo') is None:
                 raise ValueError('pipeline rodou sem classificador (etapa 7)')
-            digitos.append({'rotulo': int(c['rotulo']),
+            digitos.append({'rotulo': c['rotulo'],          # int ou letra
                             'confianca': round(float(c['confianca']), 4),
                             'caixa': [int(v) for v in c['caixa']]})
             caixas += str(c['rotulo'])

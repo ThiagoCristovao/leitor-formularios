@@ -77,6 +77,8 @@ def main():
     pares = carregar_base(args)
     print(f'{len(pares)} folhas rotuladas')
     clfs = [classificacao.carregar(n) for n in args.classificadores.split(',')]
+    # a base sintetica tem digitos em todos os campos, inclusive na TURMA
+    alfabetos = saida.ALFABETOS_SINTETICO if args.base else None
 
     # etapas 1 a 6 uma vez por foto; a 7 e a 8 por classificador
     resultados = []
@@ -98,7 +100,7 @@ def main():
         comps, folhas = [], []
         for (caminho, rot), r in zip(pares, resultados):
             if r['vertices'] is not None:
-                classificacao.classificar(r['caracteres'], clf)
+                classificacao.classificar(r['caracteres'], clf, alfabetos)
             est = saida.estruturar(r, classificador=clf)
             c = saida.comparar(est, rot)
             comps.append(c)

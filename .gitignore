@@ -10,4 +10,5 @@ data/brutas/*
 *.h5
 .DS_Store
 data/mnist/
+data/emnist/
 modelos/

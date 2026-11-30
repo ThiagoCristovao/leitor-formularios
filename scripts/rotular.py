@@ -12,6 +12,8 @@ e apertar Enter, que salva e passa para a proxima foto sem rotulo. As caixas
 com confianca baixa ficam destacadas.
 
 Cada campo tem um caractere por caixa, "_" para caixa em branco ("23_8072").
+Os campos de letras (saida.ALFABETOS, a TURMA) aceitam as letras do
+alfabeto do campo; minusculas sao gravadas em maiusculas.
 Ao salvar, o CSV e relido e so a linha da foto e trocada, entao da para
 editar o arquivo em paralelo. Fotos ja rotuladas aparecem com o rotulo salvo.
 
@@ -132,9 +134,10 @@ class Base:
         erros = {}
         for nome, n in saida.LAYOUT:
             v = valores.get(nome, '')
-            if not re.fullmatch(rf'[0-9_]{{{n}}}', v):
-                erros[nome] = (f'{len(v)} caractere(s); são {n} caixas, '
-                               'um algarismo ou "_" por caixa')
+            alfa = saida.alfabeto(nome)
+            if not re.fullmatch(rf'[{re.escape(alfa)}_]{{{n}}}', v):
+                erros[nome] = (f'"{v}": são {n} caixa(s), um caractere de '
+                               f'{_resumo(alfa)} ou "_" por caixa')
         return erros
 
     def salvar(self, i, valores):
@@ -144,6 +147,15 @@ class Base:
         tmp = self.csv.with_name(self.csv.name + '.tmp')
         saida.escrever_rotulos(tmp, rot)
         os.replace(tmp, self.csv)
+
+
+def _resumo(alfa):
+    """Descreve um alfabeto para as mensagens: '0-9', 'A-Z' ou a lista."""
+    if alfa == saida.DIGITOS:
+        return '0-9'
+    if alfa == saida.LETRAS:
+        return 'A-Z'
+    return ', '.join(alfa)
 
 
 # ---------------------------------------------------------------- pagina
@@ -231,6 +243,7 @@ def pagina_foto(base, i, valores=None, erros=None, aviso=''):
     campos_html, foco = [], None
     for c in lido['campos']:
         nome, nc = c['nome'], c['n']
+        alfa = saida.alfabeto(nome)
         if valores is not None:
             v = valores.get(nome, '')
         elif salvo:
@@ -258,8 +271,10 @@ def pagina_foto(base, i, valores=None, erros=None, aviso=''):
             f'<fieldset><legend>{esc(nome)} <span class="suave">({nc} caixa{"s" if nc > 1 else ""})'
             f'</span></legend><div class="caixas">{"".join(tiles)}</div>'
             f'<input type="text" name="{nome}" id="{nome}" value="{esc(v)}" '
-            f'pattern="[0-9_]{{{nc}}}" title="{nc} caractere(s): algarismo ou _ por caixa" '
-            f'autocomplete="off" spellcheck="false" inputmode="numeric">'
+            f'pattern="[{alfa}{alfa.lower()}_]{{{nc}}}" '
+            f'title="{nc} caractere(s): {_resumo(alfa)} ou _ por caixa" '
+            f'autocomplete="off" spellcheck="false" '
+            f'inputmode="{"numeric" if alfa == saida.DIGITOS else "text"}">'
             + motivos + (f'<p class="erro">{esc(problema)}</p>' if problema else '')
             + '</fieldset>')
     foco = foco or saida.LAYOUT[0][0]
@@ -330,7 +345,7 @@ def criar_servidor(base, porta):
                 return self._enviar('não encontrado', 'text/plain; charset=utf-8', 404)
             tam = int(self.headers.get('Content-Length', 0))
             dados = parse_qs(self.rfile.read(tam).decode(), keep_blank_values=True)
-            valores = {nome: dados.get(nome, [''])[0].strip()
+            valores = {nome: dados.get(nome, [''])[0].strip().upper()
                        for nome, _ in saida.LAYOUT}
             erros = base.validar(valores)
             if erros:

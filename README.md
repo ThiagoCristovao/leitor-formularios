@@ -37,8 +37,29 @@ for f in train-images-idx3-ubyte train-labels-idx1-ubyte \
   curl -sSfLO "https://ossci-datasets.s3.amazonaws.com/mnist/$f.gz"
 done
 cd ../..
-python scripts/treinar_classificadores.py      # ~10 min em CPU; grava modelos/
 ```
+
+O campo **TURMA** é uma letra, lida por uma CNN treinada com o EMNIST Letters
+(A–Z manuscritas, 124 800 amostras). Do arquivo do NIST (~560 MB) só são
+usados os arquivos `emnist-letters-*`:
+
+```bash
+mkdir -p data/emnist && cd data/emnist
+curl -sSfLO https://biometrics.nist.gov/cs_links/EMNIST/gzip.zip
+unzip -j gzip.zip 'gzip/emnist-letters-*' && rm gzip.zip
+cd ../..
+python scripts/treinar_classificadores.py      # ~20 min em CPU; grava modelos/
+```
+
+| Classificador | Teste (limpo) | Teste com aumento |
+|---|---|---|
+| CNN de dígitos (MNIST) | 99,3% | 98,4% |
+| CNN de letras (EMNIST Letters) | 94,1% | 92,1% |
+
+O alfabeto de cada campo fica em `saida.ALFABETOS`. Por padrão, a TURMA aceita
+A–Z. Para aceitar só as turmas que existem, troque o valor por, por exemplo,
+`'AB'`: a CNN de letras passa a escolher a mais provável entre elas. As bases
+sintéticas continuam com dígitos em todos os campos (`saida.ALFABETOS_SINTETICO`).
 
 ## Uso
 
@@ -95,9 +116,13 @@ perfeitas, e o manuscrito real tolera 5% de folhas com alguma célula errada.
 
 | Classificador | MNIST teste | Impresso | Manuscrito | Fontes |
 |---|---|---|---|---|
-| Template matching | 94,3% | 98,1% | 92,7% | 78,1% |
-| MLP | 98,6% | 99,8% | 97,8% | 90,3% |
-| **CNN** | **99,3%** | **100%** | **98,8%** | **95,6%** |
+| Template matching | 93,8% | 91,8% | 93,2% | 76,1% |
+| MLP | 98,5% | 100% | 97,1% | 92,5% |
+| **CNN** | **99,2%** | **100%** | **98,9%** | **94,4%** |
+
+Números com o aumento de dados do "1" com perninha (ver *Resultados na base
+real*). Antes dele, a CNN dava 99,3% / 100% / 98,8% / 95,6%. A maior mudança
+foi no template matching impresso, que caiu de 98,1% para 91,8%.
 
 Acurácia por dígito. A coluna MNIST é o conjunto de teste convertido para o
 formato da etapa 6. As demais vêm do pipeline completo, da foto ao rótulo, e
@@ -112,6 +137,28 @@ Quase todos os erros vêm daí, e não da escrita em si.
 
 Tempo por folha em CPU: etapa 5 ~36 ms, etapa 6 ~2 ms, etapa 7 com a CNN
 ~2 ms. O pipeline completo leva ~56 ms.
+
+### Fotos reais: detecção da folha e orientação
+
+Nas primeiras 30 fotos reais, a etapa 2 original (Canny + contornos) achou a
+folha em só 2. A borda do papel se emenda com o que está em volta (roupa,
+outras folhas, sombras), e o contorno externo deixa de ser um quadrilátero.
+Quando o Canny falha, o pipeline agora segmenta a folha pelo brilho
+(`folha.detectar_folha_brilho`): Otsu, abertura e fechamento, maior
+componente claro, fecho convexo e quadrilátero. O resultado diz qual dos dois
+métodos achou a folha (`'deteccao'`).
+
+A homografia não sabe qual lado da folha é o topo, e várias fotos estavam
+deitadas. Depois da retificação, `pipeline._orientar` testa as rotações
+possíveis e fica com a que faz a grade casar com o layout. A `H` devolvida já
+inclui esse giro.
+
+Com isso, a folha é achada em 29 das 30 fotos e a grade sai completa em 23.
+As falhas são sombras fortes cruzando a folha, folhas cortadas pela borda da
+foto e uma foto sem contraste com o fundo. Na base sintética, as etapas 1 a 6
+dão exatamente os mesmos números de antes (o Canny continua achando todas as
+folhas). Ressalva: o método por brilho foi escolhido olhando essas mesmas 30
+fotos.
 
 ### Lendo fotos
 
@@ -230,6 +277,57 @@ O script imprime as métricas da etapa 8 para os três classificadores e sugere
 o limiar de confiança. Também grava a curva `saidas/etapa8_cobertura.png` e o
 detalhe de cada campo em `saidas/etapa8_relatorio.json`. Os limiares em uso
 (`saida.LIMIARES`) vêm do sintético e **devem ser recalibrados com a base real**.
+
+### Resultados na base real (30 fotos)
+
+As 30 fotos foram tiradas com celulares e enviadas pelo WhatsApp (575 × 1280 px),
+com iluminação, ângulo, caneta e tamanho de escrita variados. Os rótulos foram
+feitos com `--sem-sugestao`. Para separar ajuste de medição, uma foto a cada
+três, em ordem de nome, ficou para **ajuste** (10 fotos) e as outras 20 para
+**teste**.
+
+Em 23 das 30 fotos, a grade sai completa. Nas outras, a folha não é achada
+(1 foto), uma sombra forte cruza a folha (3) ou a folha está cortada pela
+borda da foto ou ganha uma caixa espúria (3). Nessas 7 fotos, só 25% dos
+campos saem certos.
+
+A primeira medição mostrou dois erros sistemáticos, e dois ajustes foram
+feitos a partir dela:
+
+- **"1" com perninha.** A escrita brasileira põe no "1" um traço de entrada
+  que desce do topo para a esquerda. O MNIST quase não tem esse "1", e a CNN o
+  lia como "4" ou "7". O aumento de dados agora desenha esse traço em metade
+  dos "1" do treino (`classificacao.com_perninha`). Uma segunda versão, com
+  perninhas mais curtas e grossas, piorou as fotos de ajuste e foi descartada.
+- **Dígitos pequenos.** Quem escreve pequeno ocupa ~23% da altura da caixa, e
+  a etapa 6 exigia 25%. O limite caiu para 12%. As caixas vazias reais ficam
+  sem tinta nenhuma depois do filtro de componentes, então não houve falso
+  positivo, e a etapa 6 sintética deu os mesmos números de antes.
+
+CNN, nas 20 fotos de teste:
+
+| | Antes | Depois |
+|---|---|---|
+| Campos certos | 73,8% | 77,5% |
+| Caixas certas, nas folhas com grade completa | 180/192 (93,8%) | 185/192 (96,4%) |
+| Campos marcados para revisão | 46,2% | 40,0% |
+| Campos errados aceitos sem revisão | 2,5% | 1,2% |
+
+Na TURMA (letras), 20 de 21 caixas lidas certas. O erro foi um "A" minúsculo,
+lido como "L".
+
+Ressalvas:
+
+- Os dois ajustes vieram de erros vistos em todas as 30 fotos, antes da
+  divisão. Os dígitos pequenos, por exemplo, estavam todos no grupo de teste.
+  O "depois" é, portanto, otimista.
+- O erro que sobra é quase todo o "1" com perninha curta lido como "4" (5 de
+  7 erros no teste). Aumento de dados sintético não resolveu. O caminho seria
+  treinar com "1" reais, o que exige mais fotos rotuladas, fora do conjunto de
+  teste.
+- Com 20 fotos (~190 caixas), a margem de erro da acurácia por caixa é de
+  cerca de ±3 pontos. O limiar de confiança (0,97) não foi recalibrado: 10
+  fotos de ajuste (40 campos) são poucas para isso.
 
 ## Etapa 5 — localização da grade
 

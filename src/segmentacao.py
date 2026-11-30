@@ -119,8 +119,13 @@ def normalizar(mascara, tam=TAM, caixa=CAIXA):
     return np.clip(saida, 0, 255).astype(np.uint8)
 
 
-def segmentar_celula(roi, tinta_min_frac=0.01, altura_min_frac=0.25):
+def segmentar_celula(roi, tinta_min_frac=0.01, altura_min_frac=0.12):
     """Segmenta o caractere de uma celula.
+
+    `altura_min_frac` era 0.25. Nas fotos reais, ha quem escreva com ~23% da
+    altura da caixa, e esses digitos saiam como caixa vazia. As caixas vazias
+    reais e sinteticas ficam sem nenhuma tinta depois do filtro de
+    componentes, entao 0.12 (~2 mm numa caixa de 16 mm) ainda separa as duas.
 
     Devolve um dicionario com `vazia`, `caixa` (x, y, w, h no recorte, ou
     None), `mascara` (recorte limpo) e `normalizado` (28x28, ou None).
