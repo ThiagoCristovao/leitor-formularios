@@ -21,6 +21,16 @@ Developed as the final project for the Digital Image Processing course in Comput
 
 Synthetic and real-image results are reported separately because their difficulty and evaluation conditions differ. The real-image results are exploratory: the dataset is small, and some adjustments were informed by observations made before the test split.
 
+## Recognition demo
+
+A photographed handwritten test form and the corresponding annotated output, taken from the original FichaLida academic presentation. The form values are fictional.
+
+| Input photograph | Recognition result |
+| :---: | :---: |
+| <img src="docs/assets/form-input.png" height="300" alt="Photograph of a handwritten test form"> | <img src="docs/assets/form-recognition-result.png" height="300" alt="Recognized form with green accepted fields and a red blank grade field"> |
+
+Green annotations indicate automatically accepted fields; red annotations identify fields requiring review. In this example, the blank grade field is flagged.
+
 ## Processing pipeline
 
 ```mermaid
