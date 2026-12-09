@@ -50,6 +50,35 @@ flowchart TD
 
 The pipeline targets forms with a predefined layout and individual character boxes. It is not a general-purpose handwritten text recognition system.
 
+## Visual evaluation
+
+The following figures are original outputs saved in the [classifier comparison notebook](notebooks/comparacao_classificadores.ipynb). Their labels are in Brazilian Portuguese. They illustrate the notebook's own experimental runs; sample sizes and metrics can differ from the separate README benchmarks.
+
+### End-to-end classification
+
+![Accuracy comparison across synthetic form scenarios, with confidence intervals](docs/assets/end-to-end-accuracy.png)
+
+### Confidence-based review
+
+![Field-level coverage versus accuracy for the three classifiers](docs/assets/field-coverage-accuracy.png)
+
+<details>
+<summary>Additional classifier diagnostics</summary>
+
+**MNIST confusion matrices (off-diagonal errors only)**
+
+![Off-diagonal confusion matrices comparing classifier errors](docs/assets/confusion-matrices.png)
+
+**Robustness to rotation, stroke thickness, and broken strokes**
+
+![Classifier accuracy under controlled image perturbations](docs/assets/classifier-robustness.png)
+
+**Examples of classifier disagreement**
+
+![Handwritten digit examples where at least one classifier made an error](docs/assets/classifier-disagreements.png)
+
+</details>
+
 ## Engineering decisions
 
 - **Hybrid approach:** classical computer vision handles geometry and segmentation, while learned classifiers recognize isolated characters.
@@ -166,7 +195,7 @@ python scripts/testar_etapas.py 100
 python scripts/avaliar_classificacao.py 100
 ```
 
-The real-image labeling and evaluation tools are also documented in [README.pt-BR.md](README.pt-BR.md). Real photographs are excluded from version control; reproduce real-image experiments using appropriately collected and labeled data.
+The real-image labeling and evaluation tools are also documented in [README.pt-BR.md](README.pt-BR.md). Real photographs are excluded from version control; reproduce real-image experiments using appropriately collected and labeled data. The committed enrollment numbers, ages, class identifiers, and grades in `data/rotulos/rotulos.csv` are fictional test values, as confirmed by the project author.
 
 ## Academic context
 
